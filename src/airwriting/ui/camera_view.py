@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any, cast
 
 from PyQt6.QtCore import QPointF, QRect, Qt
-from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPaintEvent, QPen, QPolygonF
+from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPaintEvent, QPen
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from airwriting.config import ROIConfig
@@ -17,22 +17,11 @@ from airwriting.core.roi import (
     roi_in_viewport,
 )
 from airwriting.core.tracking import TrackingResult, TrackingState
-from airwriting.core.trajectory import TrajectoryPoint
 from airwriting.interaction.hand_pose import HandPose
 from airwriting.interaction.state_machine import InteractionSnapshot, InteractionState
+from airwriting.ui.visual_feedback import draw_dual_coded_cursor, draw_stroke_polyline
 
 OverlayRenderer = Callable[[QPainter, ROIRect, ROIRect], None]
-
-_STATE_BADGE_LABELS: dict[InteractionState, str] = {
-    InteractionState.OUT_OF_RANGE: "OUT",
-    InteractionState.HOVER: "HOVER",
-    InteractionState.DWELL_START: "DWELL",
-    InteractionState.INKING: "INKING",
-    InteractionState.DWELL_END: "END",
-    InteractionState.WAITING_NEXT_STROKE: "WAIT",
-    InteractionState.COMMIT_HOLD: "COMMIT",
-    InteractionState.COMMITTED: "DONE",
-}
 
 
 class CameraViewWidget(QWidget):
@@ -186,55 +175,25 @@ class CameraViewWidget(QWidget):
         fx, fy = denormalize_point_from_roi(nx, ny, self._roi)
         return QPointF(video_rect.x + fx * video_rect.width, video_rect.y + fy * video_rect.height)
 
-    def _draw_stroke_polyline(
-        self,
-        painter: QPainter,
-        video_rect: ROIRect,
-        points: Sequence[TrajectoryPoint],
-        *,
-        color: QColor,
-        width: float,
-    ) -> None:
-        if len(points) < 2:
-            return
-        polyline = QPolygonF([self._roi_point_to_qpointf(pt.x, pt.y, video_rect) for pt in points])
-        # 2-layer high-contrast stroke (dark outer casing + bright ink) for Figure-Ground clarity
-        casing_pen = QPen(QColor(12, 16, 24, 215), width + 3.0)
-        casing_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        casing_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(casing_pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPolyline(polyline)
-
-        ink_pen = QPen(color, width)
-        ink_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        ink_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(ink_pen)
-        painter.drawPolyline(polyline)
-
     def _draw_interaction_strokes(
         self,
         painter: QPainter,
         video_rect: ROIRect,
         snapshot: InteractionSnapshot,
     ) -> None:
-        # Render each stroke as an independent polyline; never connect stroke i to stroke i+1
-        completed_color = QColor(56, 189, 248)
-        for stroke in snapshot.completed_strokes:
-            self._draw_stroke_polyline(
-                painter,
-                video_rect,
-                stroke.points,
-                color=completed_color,
-                width=4.0,
-            )
+        # Render each stroke independently with stroke-order color & start-point marker
+        for idx, stroke in enumerate(snapshot.completed_strokes):
+            points = [self._roi_point_to_qpointf(pt.x, pt.y, video_rect) for pt in stroke.points]
+            draw_stroke_polyline(painter, points, stroke_index=idx, is_active=False)
         if len(snapshot.active_stroke) >= 2:
-            self._draw_stroke_polyline(
+            active_points = [
+                self._roi_point_to_qpointf(pt.x, pt.y, video_rect) for pt in snapshot.active_stroke
+            ]
+            draw_stroke_polyline(
                 painter,
-                video_rect,
-                snapshot.active_stroke,
-                color=QColor(52, 211, 153),
-                width=5.0,
+                active_points,
+                stroke_index=len(snapshot.completed_strokes),
+                is_active=True,
             )
 
     def _draw_interaction_cursor(
@@ -245,42 +204,12 @@ class CameraViewWidget(QWidget):
     ) -> None:
         if snapshot.state is InteractionState.OUT_OF_RANGE or snapshot.cursor_roi is None:
             return
-        pt = self._roi_point_to_qpointf(snapshot.cursor_roi[0], snapshot.cursor_roi[1], video_rect)
-        cx, cy = round(pt.x()), round(pt.y())
-
-        is_inking = snapshot.state is InteractionState.INKING
-        ring_color = QColor(52, 211, 153) if is_inking else QColor(225, 232, 240)
-        fill_color = QColor(52, 211, 153, 180) if is_inking else QColor(180, 195, 210, 50)
-
-        painter.setPen(QPen(ring_color, 2))
-        painter.setBrush(fill_color)
-        painter.drawEllipse(cx - 12, cy - 12, 24, 24)
-
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255))
-        painter.drawEllipse(cx - 4, cy - 4, 8, 8)
-
-        progress = min(1.0, max(0.0, float(snapshot.progress)))
-        if progress > 0.0:
-            arc_pen = QPen(QColor(250, 204, 21), 3)
-            arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            painter.setPen(arc_pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawArc(
-                QRect(cx - 17, cy - 17, 34, 34),
-                90 * 16,
-                -round(360 * 16 * progress),
-            )
-
-        label = _STATE_BADGE_LABELS.get(snapshot.state, snapshot.state.name)
-        badge_font = QFont()
-        badge_font.setPointSize(8)
-        badge_font.setBold(True)
-        painter.setFont(badge_font)
-        tag_rect = QRect(cx + 16, cy - 10, 64, 18)
-        painter.fillRect(tag_rect, QColor(18, 20, 24, 195))
-        painter.setPen(ring_color)
-        painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, label)
+        center = self._roi_point_to_qpointf(
+            snapshot.cursor_roi[0],
+            snapshot.cursor_roi[1],
+            video_rect,
+        )
+        draw_dual_coded_cursor(painter, center, snapshot.state, progress=snapshot.progress)
 
     def _draw_roi_overlay(self, painter: QPainter, video_rect: ROIRect, roi_rect: ROIRect) -> None:
         # Subtle dimming outside the Active ROI within the video bounds

@@ -419,3 +419,82 @@ def test_camera_view_renders_progress_states_and_resets_snapshot_on_status_messa
     assert widget.interaction_snapshot is None
     widget.grab()
     qt_app.processEvents()
+
+
+def test_camera_view_renders_four_distinct_stroke_colors_and_all_dual_coded_states(
+    qt_app: QCoreApplication,
+) -> None:
+    from PyQt6.QtGui import QColor
+
+    from airwriting.core.trajectory import Stroke, TrajectoryPoint
+    from airwriting.interaction.state_machine import InteractionSnapshot, InteractionState
+    from airwriting.ui.visual_feedback import stroke_color_rgb
+
+    roi = ROIConfig(x_min=0.15, y_min=0.15, x_max=0.85, y_max=0.85)
+    widget = CameraViewWidget(roi)
+    widget.resize(1000, 600)
+
+    bg = QColor(18, 20, 24)
+    frame = QImage(640, 480, QImage.Format.Format_RGB888)
+    frame.fill(bg)
+    widget.set_frame(frame)
+
+    # 4-stroke character layout (like 'E'): 3 completed strokes + 1 active stroke
+    strokes = (
+        Stroke(
+            points=(
+                TrajectoryPoint(x=0.15, y=0.15, t=0.0),
+                TrajectoryPoint(x=0.15, y=0.85, t=0.2),
+            )
+        ),
+        Stroke(
+            points=(
+                TrajectoryPoint(x=0.30, y=0.20, t=0.4),
+                TrajectoryPoint(x=0.85, y=0.20, t=0.6),
+            )
+        ),
+        Stroke(
+            points=(
+                TrajectoryPoint(x=0.30, y=0.50, t=0.8),
+                TrajectoryPoint(x=0.80, y=0.50, t=1.0),
+            )
+        ),
+    )
+    active = (
+        TrajectoryPoint(x=0.30, y=0.80, t=1.2),
+        TrajectoryPoint(x=0.85, y=0.80, t=1.4),
+    )
+
+    for state in InteractionState:
+        widget.set_interaction_snapshot(
+            InteractionSnapshot(
+                state=state,
+                mechanism_name="M1_dwell",
+                completed_strokes=strokes,
+                active_stroke=active,
+                cursor_roi=None if state is InteractionState.OUT_OF_RANGE else (0.90, 0.85),
+                progress=0.65,
+                committed_sample=None,
+            )
+        )
+        img = widget.grab().toImage()
+
+        if state is InteractionState.INKING:
+            # Verify each of the 4 strokes renders with its exact stroke-order palette color
+            sample_points = [
+                (0.15, 0.50),
+                (0.55, 0.20),
+                (0.55, 0.50),
+                (0.55, 0.80),
+            ]
+            rendered_rgbs: list[tuple[int, int, int]] = []
+            for idx, (nx, ny) in enumerate(sample_points):
+                pos = widget.roi_point_to_widget_pos(nx, ny)
+                assert pos is not None
+                color = img.pixelColor(pos[0], pos[1])
+                rgb = (color.red(), color.green(), color.blue())
+                assert rgb == stroke_color_rgb(idx)
+                rendered_rgbs.append(rgb)
+            assert len(set(rendered_rgbs)) == 4
+
+    qt_app.processEvents()
