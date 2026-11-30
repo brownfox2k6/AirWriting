@@ -312,3 +312,110 @@ def test_main_window_filters_one_frame_pose_flicker_via_debounce(
     window.close()
     qt_app.processEvents()
     assert detector.closed is True
+
+
+def test_camera_view_renders_separate_strokes_without_connecting_diagonal(
+    qt_app: QCoreApplication,
+) -> None:
+    from PyQt6.QtGui import QColor
+
+    from airwriting.core.trajectory import Stroke, TrajectoryPoint
+    from airwriting.interaction.state_machine import InteractionSnapshot, InteractionState
+
+    roi = ROIConfig(x_min=0.15, y_min=0.15, x_max=0.85, y_max=0.85)
+    widget = CameraViewWidget(roi)
+    widget.resize(1000, 600)
+
+    bg = QColor(18, 20, 24)
+    frame = QImage(640, 480, QImage.Format.Format_RGB888)
+    frame.fill(bg)
+    widget.set_frame(frame)
+
+    stroke_1 = Stroke(
+        points=(
+            TrajectoryPoint(x=0.1, y=0.2, t=0.0),
+            TrajectoryPoint(x=0.9, y=0.2, t=0.2),
+        )
+    )
+    active_stroke = (
+        TrajectoryPoint(x=0.1, y=0.8, t=0.5),
+        TrajectoryPoint(x=0.9, y=0.8, t=0.7),
+    )
+    snapshot = InteractionSnapshot(
+        state=InteractionState.INKING,
+        mechanism_name="M3_spacebar",
+        completed_strokes=(stroke_1,),
+        active_stroke=active_stroke,
+        cursor_roi=(0.9, 0.8),
+        progress=0.0,
+        committed_sample=None,
+    )
+    widget.set_interaction_snapshot(snapshot)
+    assert widget.interaction_snapshot == snapshot
+
+    rendered = widget.grab().toImage()
+
+    p_s1 = widget.roi_point_to_widget_pos(0.5, 0.2)
+    p_s2 = widget.roi_point_to_widget_pos(0.5, 0.8)
+    # Midpoint of forbidden diagonal connecting (0.9, 0.2) -> (0.1, 0.8) is (0.5, 0.5)
+    p_diag = widget.roi_point_to_widget_pos(0.5, 0.5)
+    assert p_s1 is not None and p_s2 is not None and p_diag is not None
+
+    assert rendered.pixelColor(p_s1[0], p_s1[1]) != bg
+    assert rendered.pixelColor(p_s2[0], p_s2[1]) != bg
+    assert rendered.pixelColor(p_diag[0], p_diag[1]) == bg
+
+    # Clearing / COMMITTED snapshot removes all strokes from the canvas
+    cleared_snapshot = InteractionSnapshot(
+        state=InteractionState.COMMITTED,
+        mechanism_name="M3_spacebar",
+        completed_strokes=(),
+        active_stroke=(),
+        cursor_roi=(0.9, 0.8),
+        progress=1.0,
+        committed_sample=None,
+    )
+    widget.set_interaction_snapshot(cleared_snapshot)
+    cleared_img = widget.grab().toImage()
+    assert cleared_img.pixelColor(p_s1[0], p_s1[1]) == bg
+    assert cleared_img.pixelColor(p_s2[0], p_s2[1]) == bg
+    qt_app.processEvents()
+
+
+def test_camera_view_renders_progress_states_and_resets_snapshot_on_status_message(
+    qt_app: QCoreApplication,
+) -> None:
+    from airwriting.interaction.state_machine import InteractionSnapshot, InteractionState
+
+    roi = ROIConfig(x_min=0.15, y_min=0.15, x_max=0.85, y_max=0.85)
+    widget = CameraViewWidget(roi)
+    widget.resize(800, 600)
+
+    frame = QImage(640, 480, QImage.Format.Format_RGB888)
+    frame.fill(0)
+    widget.set_frame(frame)
+
+    for state, progress, cursor in (
+        (InteractionState.DWELL_START, 0.5, (0.5, 0.5)),
+        (InteractionState.DWELL_END, 0.6, (0.5, 0.5)),
+        (InteractionState.WAITING_NEXT_STROKE, 0.3, (0.4, 0.4)),
+        (InteractionState.COMMIT_HOLD, 0.85, (0.5, 0.5)),
+        (InteractionState.OUT_OF_RANGE, 0.0, None),
+    ):
+        widget.set_interaction_snapshot(
+            InteractionSnapshot(
+                state=state,
+                mechanism_name="M1_dwell",
+                completed_strokes=(),
+                active_stroke=(),
+                cursor_roi=cursor,
+                progress=progress,
+                committed_sample=None,
+            )
+        )
+        widget.grab()
+
+    widget.set_status_message("Đang kết nối lại...")
+    assert widget.interaction_snapshot is None
+    widget.grab()
+    qt_app.processEvents()
