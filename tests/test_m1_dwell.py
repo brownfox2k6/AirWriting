@@ -9,7 +9,13 @@ import pytest
 from airwriting.config import M1DwellConfig, load_config
 from airwriting.core.camera import Handedness
 from airwriting.core.tracking import TrackingResult, TrackingState
-from airwriting.interaction import InteractionMechanism, InteractionState, M1DwellMechanism
+from airwriting.core.trajectory import validate_sample
+from airwriting.interaction import (
+    InteractionMechanism,
+    InteractionSnapshot,
+    InteractionState,
+    M1DwellMechanism,
+)
 
 
 def _hover(x: float, y: float, ts: float) -> TrackingResult:
@@ -169,10 +175,10 @@ def test_multi_stroke_requires_exit_after_pen_up_and_supports_undo_clear_reset()
     assert wait.state is InteractionState.WAITING_NEXT_STROKE
     assert len(wait.completed_strokes) == 1
 
-    # Staying still at pen-up spot does NOT falsely re-trigger DWELL_START / INKING
+    # Staying still at pen-up spot does NOT trigger DWELL_START; instead advances commit countdown
     still_waiting = mech.update(_hover(0.50, 0.20, 0.80), timestamp_s=0.80)
     assert still_waiting.state is InteractionState.WAITING_NEXT_STROKE
-    assert still_waiting.progress == pytest.approx(0.0)
+    assert still_waiting.progress == pytest.approx(0.30 / 1.1)
 
     # Move away to (0.35, 0.20) and dwell -> starts stroke 2
     mech.update(_hover(0.35, 0.20, 0.90), timestamp_s=0.90)
@@ -278,3 +284,208 @@ def test_defensive_edges_non_finite_inputs_single_point_pen_up_and_invalid_confi
     after_zero_move = mech.update(_hover(0.40, 0.40, 1.40), timestamp_s=1.40)
     assert after_zero_move.state is InteractionState.HOVER
     assert after_zero_move.completed_strokes == ()
+
+
+def _draw_m1_stroke(
+    mech: M1DwellMechanism,
+    start: tuple[float, float],
+    end: tuple[float, float],
+    t0: float,
+    *,
+    dwell_start_s: float = 0.45,
+    dwell_end_s: float = 0.45,
+) -> tuple[InteractionSnapshot, float]:
+    sx, sy = start
+    ex, ey = end
+    mech.update(_hover(sx, sy, t0), timestamp_s=t0)
+    t_ink = t0 + dwell_start_s
+    assert mech.update(_hover(sx, sy, t_ink), timestamp_s=t_ink).state is InteractionState.INKING
+    t_mid = t_ink + 0.10
+    mech.update(_hover((sx + ex) / 2.0, (sy + ey) / 2.0, t_mid), timestamp_s=t_mid)
+    t_move = t_mid + 0.10
+    mech.update(_hover(ex, ey, t_move), timestamp_s=t_move)
+    t_end = t_move + dwell_end_s
+    snap = mech.update(_hover(ex, ey, t_end), timestamp_s=t_end)
+    return snap, t_end
+
+
+def test_multi_stroke_commit_timeout_emits_countdown_and_commits_sample() -> None:
+    config = load_config()
+    mech = M1DwellMechanism(config)
+
+    # Draw 3 strokes ("H" pattern): left vertical, right vertical, middle bar
+    s1, t = _draw_m1_stroke(mech, (0.25, 0.20), (0.25, 0.80), t0=0.00)
+    assert s1.state is InteractionState.WAITING_NEXT_STROKE
+    assert len(s1.completed_strokes) == 1
+
+    s2, t = _draw_m1_stroke(mech, (0.75, 0.20), (0.75, 0.80), t0=t + 0.20)
+    assert s2.state is InteractionState.WAITING_NEXT_STROKE
+    assert len(s2.completed_strokes) == 2
+
+    s3, t_end = _draw_m1_stroke(mech, (0.25, 0.50), (0.75, 0.50), t0=t + 0.20)
+    assert s3.state is InteractionState.WAITING_NEXT_STROKE
+    assert s3.progress == pytest.approx(0.0)
+    assert len(s3.completed_strokes) == 3
+
+    # Hold still after last pen-up (no rearm exit): countdown rises smoothly 0 -> 1
+    countdown: list[float] = []
+    for dt in (0.25, 0.55, 0.85):
+        snap = mech.update(_hover(0.75, 0.50, t_end + dt), timestamp_s=t_end + dt)
+        assert snap.state is InteractionState.WAITING_NEXT_STROKE
+        assert snap.committed_sample is None
+        countdown.append(snap.progress)
+    assert countdown == [
+        pytest.approx(0.25 / 1.1),
+        pytest.approx(0.55 / 1.1),
+        pytest.approx(0.85 / 1.1),
+    ]
+
+    # Reaching commit_timeout_s (1.1s) emits COMMITTED with a valid 3-stroke sample
+    committed = mech.update(_hover(0.75, 0.50, t_end + 1.10), timestamp_s=t_end + 1.10)
+    assert committed.state is InteractionState.COMMITTED
+    assert committed.progress == pytest.approx(1.0)
+    assert committed.completed_strokes == ()
+    assert committed.active_stroke == ()
+    assert committed.committed_sample is not None
+    validate_sample(committed.committed_sample, config)
+    assert committed.committed_sample.num_strokes == 3
+    assert committed.committed_sample.mechanism == "M1_dwell"
+
+    # Next frame after COMMITTED starts clean at HOVER with no stale sample
+    after_commit = mech.update(_hover(0.75, 0.50, t_end + 1.20), timestamp_s=t_end + 1.20)
+    assert after_commit.state is InteractionState.HOVER
+    assert after_commit.progress == pytest.approx(0.0)
+    assert after_commit.committed_sample is None
+    assert after_commit.completed_strokes == ()
+
+
+def test_dwell_start_for_next_stroke_takes_priority_over_commit_timeout() -> None:
+    config = load_config()
+    mech = M1DwellMechanism(config)
+
+    # Stroke 1 ends at t_end
+    s1, t_end = _draw_m1_stroke(mech, (0.20, 0.30), (0.20, 0.70), t0=0.00)
+    assert s1.state is InteractionState.WAITING_NEXT_STROKE
+
+    # User moves to stroke 2 position at t_end + 0.85s (< commit_timeout_s = 1.1s)
+    moved = mech.update(_hover(0.60, 0.30, t_end + 0.85), timestamp_s=t_end + 0.85)
+    assert moved.state is InteractionState.WAITING_NEXT_STROKE
+    assert moved.progress == pytest.approx(0.85 / 1.1)
+
+    # At t_end + 1.15s (> 1.1s commit_timeout_s!), user is actively charging DWELL_START (0.30/0.45)
+    # -> timeout must NOT interrupt pen-down!
+    charging = mech.update(_hover(0.60, 0.30, t_end + 1.15), timestamp_s=t_end + 1.15)
+    assert charging.state is InteractionState.DWELL_START
+    assert charging.progress == pytest.approx(0.30 / 0.45)
+    assert charging.committed_sample is None
+
+    # At t_end + 1.30s, stroke 2 enters INKING cleanly
+    ink2 = mech.update(_hover(0.60, 0.30, t_end + 1.30), timestamp_s=t_end + 1.30)
+    assert ink2.state is InteractionState.INKING
+
+    # Finish stroke 2 and let commit timeout fire cleanly
+    mech.update(_hover(0.60, 0.70, t_end + 1.45), timestamp_s=t_end + 1.45)
+    wait2 = mech.update(_hover(0.60, 0.70, t_end + 1.90), timestamp_s=t_end + 1.90)
+    assert wait2.state is InteractionState.WAITING_NEXT_STROKE
+    committed = mech.update(_hover(0.60, 0.70, t_end + 3.00), timestamp_s=t_end + 3.00)
+    assert committed.state is InteractionState.COMMITTED
+    assert committed.committed_sample is not None
+    validate_sample(committed.committed_sample, config)
+    assert committed.committed_sample.num_strokes == 2
+
+
+def test_out_of_range_commits_non_empty_strokes_and_never_commits_empty() -> None:
+    config = load_config()
+    mech = M1DwellMechanism(config)
+
+    # 1. OUT_OF_RANGE with 0 strokes never produces empty commit
+    empty_exit = mech.update(_out_of_range(0.05), timestamp_s=0.05)
+    assert empty_exit.state is InteractionState.OUT_OF_RANGE
+    assert empty_exit.committed_sample is None
+    assert empty_exit.progress == pytest.approx(0.0)
+
+    # 2. Complete 1 stroke -> leave ROI before timeout -> immediate COMMITTED
+    s1, t_end = _draw_m1_stroke(mech, (0.20, 0.20), (0.50, 0.80), t0=0.10)
+    assert s1.state is InteractionState.WAITING_NEXT_STROKE
+
+    roi_exit_commit = mech.update(_out_of_range(t_end + 0.10), timestamp_s=t_end + 0.10)
+    assert roi_exit_commit.state is InteractionState.COMMITTED
+    assert roi_exit_commit.cursor_roi is None
+    assert roi_exit_commit.progress == pytest.approx(1.0)
+    assert roi_exit_commit.committed_sample is not None
+    validate_sample(roi_exit_commit.committed_sample, config)
+    assert roi_exit_commit.committed_sample.num_strokes == 1
+
+    # Subsequent OUT_OF_RANGE frame stays OUT_OF_RANGE with no duplicate commit
+    still_out = mech.update(_out_of_range(t_end + 0.20), timestamp_s=t_end + 0.20)
+    assert still_out.state is InteractionState.OUT_OF_RANGE
+    assert still_out.committed_sample is None
+
+    # 3. Leaving ROI mid-stroke with >= 2 points finalizes and commits immediately
+    mech.update(_hover(0.30, 0.30, 3.00), timestamp_s=3.00)
+    mech.update(_hover(0.30, 0.30, 3.45), timestamp_s=3.45)
+    mech.update(_hover(0.60, 0.30, 3.55), timestamp_s=3.55)
+    mid_stroke_exit = mech.update(_out_of_range(3.60), timestamp_s=3.60)
+    assert mid_stroke_exit.state is InteractionState.COMMITTED
+    assert mid_stroke_exit.committed_sample is not None
+    assert mid_stroke_exit.committed_sample.num_strokes == 1
+
+    # 4. Leaving ROI after dwell_start with only 1 point does NOT commit empty sample
+    mech.update(_hover(0.40, 0.40, 4.00), timestamp_s=4.00)
+    mech.update(_hover(0.40, 0.40, 4.45), timestamp_s=4.45)
+    single_pt_exit = mech.update(_out_of_range(4.50), timestamp_s=4.50)
+    assert single_pt_exit.state is InteractionState.OUT_OF_RANGE
+    assert single_pt_exit.committed_sample is None
+
+
+def test_suppress_ink_defers_timeout_undo_resets_wait_and_commit_timeout_config() -> None:
+    with pytest.raises(ValueError):
+        M1DwellMechanism(
+            M1DwellConfig(
+                dwell_start_s=0.45,
+                dwell_end_s=0.45,
+                dwell_radius=0.03,
+                commit_timeout_s=0.0,
+            )
+        )
+
+    config = load_config(
+        overrides={"m1_dwell": {"dwell_start_s": 0.2, "dwell_end_s": 0.2, "commit_timeout_s": 0.6}}
+    )
+    mech = M1DwellMechanism(config)
+
+    # Draw 2 strokes
+    _, t1 = _draw_m1_stroke(
+        mech, (0.20, 0.20), (0.20, 0.80), t0=0.00, dwell_start_s=0.2, dwell_end_s=0.2
+    )
+    _, t2 = _draw_m1_stroke(
+        mech, (0.50, 0.20), (0.50, 0.80), t0=t1 + 0.10, dwell_start_s=0.2, dwell_end_s=0.2
+    )
+
+    # Hovering over Dwell UI buttons (suppress_ink=True) defers auto-commit even past 0.6s
+    suppressed = mech.update(
+        _hover(0.90, 0.05, t2 + 0.80), timestamp_s=t2 + 0.80, suppress_ink=True
+    )
+    assert suppressed.state is InteractionState.WAITING_NEXT_STROKE
+    assert suppressed.progress == pytest.approx(0.0)
+    assert suppressed.committed_sample is None
+    assert len(suppressed.completed_strokes) == 2
+
+    # Undo removes stroke 2 and resets wait timer; after exiting suppress_ink,
+    # commit countdown runs fresh
+    assert mech.undo_last_stroke() is True
+    resumed = mech.update(_hover(0.50, 0.50, t2 + 0.90), timestamp_s=t2 + 0.90, suppress_ink=False)
+    assert resumed.state is InteractionState.WAITING_NEXT_STROKE
+    assert resumed.progress == pytest.approx(0.0)
+    assert len(resumed.completed_strokes) == 1
+
+    # Hot-update commit_timeout_s to 0.3s while moving slightly -> fires at +0.3s
+    mech.update_config(load_config(overrides={"m1_dwell": {"commit_timeout_s": 0.3}}))
+    charging = mech.update(_hover(0.56, 0.50, t2 + 1.05), timestamp_s=t2 + 1.05)
+    assert charging.state is InteractionState.WAITING_NEXT_STROKE
+    assert charging.progress == pytest.approx(0.5)
+
+    committed = mech.update(_hover(0.62, 0.50, t2 + 1.20), timestamp_s=t2 + 1.20)
+    assert committed.state is InteractionState.COMMITTED
+    assert committed.committed_sample is not None
+    assert committed.committed_sample.num_strokes == 1
