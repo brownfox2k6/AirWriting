@@ -498,3 +498,216 @@ def test_camera_view_renders_four_distinct_stroke_colors_and_all_dual_coded_stat
             assert len(set(rendered_rgbs)) == 4
 
     qt_app.processEvents()
+
+
+def test_camera_view_renders_dwell_buttons_progress_and_feedback_banner(
+    qt_app: QCoreApplication,
+) -> None:
+    from airwriting.ui.dwell_buttons import DwellButtonId, DwellButtonState, default_dwell_buttons
+
+    roi = ROIConfig(x_min=0.15, y_min=0.15, x_max=0.85, y_max=0.85)
+    widget = CameraViewWidget(roi)
+    widget.resize(1000, 600)
+
+    frame = QImage(640, 480, QImage.Format.Format_RGB888)
+    frame.fill(0)
+    widget.set_frame(frame)
+
+    regions = default_dwell_buttons()
+    widget.set_dwell_button_state(
+        DwellButtonState(
+            regions=regions,
+            hovered_id=DwellButtonId.UNDO,
+            progress=0.6,
+            suppress_ink=True,
+        )
+    )
+    widget.set_feedback_banner("Đã sao chép!")
+    widget.grab()
+
+    roi_rect = widget.active_roi_rect()
+    undo_rect = widget.dwell_button_widget_rect(DwellButtonId.UNDO)
+    assert roi_rect is not None
+    assert undo_rect is not None
+    assert roi_rect.x <= undo_rect.x < undo_rect.right <= roi_rect.right
+    assert roi_rect.y <= undo_rect.y < undo_rect.bottom <= roi_rect.bottom
+    assert widget.feedback_banner == "Đã sao chép!"
+    qt_app.processEvents()
+
+
+def test_main_window_output_text_buffer_append_backspace_clear_and_clipboard_copy(
+    qt_app: QCoreApplication,
+) -> None:
+    from PyQt6.QtWidgets import QApplication
+
+    config = load_config()
+    window = MainWindow(config, auto_start=False)
+    observed_texts: list[str] = []
+    window.text_changed.connect(observed_texts.append)
+
+    window.append_character("A")
+    window.append_character("9")
+    window.append_character("X")
+    assert window.output_text == "A9X"
+    assert window.output_text_display.text() == "A9X"
+
+    window.backspace_button.click()
+    assert window.output_text == "A9"
+    assert window.output_text_display.text() == "A9"
+
+    window.copy_button.click()
+    clipboard = QApplication.clipboard()
+    assert clipboard is not None
+    assert clipboard.text() == "A9"
+    assert "Đã sao chép!" in window.feedback_message
+    assert "Đã sao chép!" in window.camera_view.feedback_banner
+
+    window.clear_text_button.click()
+    assert window.output_text == ""
+    assert window.output_text_display.text() == ""
+    assert observed_texts == ["A", "A9", "A9X", "A9", ""]
+
+    # Copying an empty buffer reports empty feedback without overwriting clipboard
+    window.copy_button.click()
+    assert clipboard.text() == "A9"
+    assert "trống" in window.feedback_message.lower()
+
+    window.close()
+    qt_app.processEvents()
+
+
+def test_main_window_touchless_dwell_buttons_undo_clear_copy_and_suppress_ink(
+    qt_app: QCoreApplication,
+) -> None:
+    from PyQt6.QtWidgets import QApplication
+
+    from airwriting.core.tracking import TrackingResult
+    from airwriting.interaction.m1_dwell import M1DwellMechanism
+    from airwriting.interaction.state_machine import InteractionSnapshot
+    from airwriting.ui.dwell_buttons import DwellButtonController, DwellButtonId
+
+    class SpyMechanism:
+        def __init__(self, inner: M1DwellMechanism) -> None:
+            self._inner = inner
+            self.suppress_ink_calls: list[bool] = []
+
+        @property
+        def name(self) -> str:
+            return self._inner.name
+
+        def update(
+            self,
+            tracking: TrackingResult,
+            *,
+            timestamp_s: float,
+            suppress_ink: bool = False,
+        ) -> InteractionSnapshot:
+            self.suppress_ink_calls.append(suppress_ink)
+            return self._inner.update(
+                tracking,
+                timestamp_s=timestamp_s,
+                suppress_ink=suppress_ink,
+            )
+
+        def undo_last_stroke(self) -> bool:
+            return self._inner.undo_last_stroke()
+
+        def clear(self) -> None:
+            self._inner.clear()
+
+        def reset(self) -> None:
+            self._inner.reset()
+
+    def _track(x: float, y: float, ts: float) -> TrackingResult:
+        return TrackingResult(
+            state=TrackingState.HOVER,
+            handedness=Handedness.RIGHT,
+            raw_frame_point=(x, y),
+            frame_point=(x, y),
+            roi_point=(x, y),
+            landmarks=None,
+            timestamp=ts,
+        )
+
+    config = load_config(
+        overrides={"m1_dwell": {"dwell_start_s": 0.2, "dwell_end_s": 0.2, "commit_timeout_s": 5.0}}
+    )
+    spy = SpyMechanism(M1DwellMechanism(config))
+    controller = DwellButtonController(dwell_duration_s=0.5)
+    window = MainWindow(
+        config,
+        interaction_mechanism=spy,
+        dwell_button_controller=controller,
+        auto_start=False,
+    )
+    window.append_character("LAB42")
+
+    # Draw 2 strokes in the lower writing region (y >= 0.40)
+    window.process_tracking_result(_track(0.20, 0.40, 0.00))
+    window.process_tracking_result(_track(0.20, 0.40, 0.20))
+    window.process_tracking_result(_track(0.50, 0.40, 0.30))
+    snap = window.process_tracking_result(_track(0.50, 0.40, 0.50))
+    assert snap is not None and len(snap.completed_strokes) == 1
+
+    window.process_tracking_result(_track(0.20, 0.70, 0.60))
+    window.process_tracking_result(_track(0.20, 0.70, 0.80))
+    window.process_tracking_result(_track(0.50, 0.70, 0.90))
+    snap = window.process_tracking_result(_track(0.50, 0.70, 1.10))
+    assert snap is not None and len(snap.completed_strokes) == 2
+
+    def _btn_center(index: int) -> tuple[float, float]:
+        btn = controller.regions[index]
+        return ((btn.x_min + btn.x_max) / 2.0, (btn.y_min + btn.y_max) / 2.0)
+
+    # Dwell on Undo button (0.5s) -> suppress_ink=True forwarded, deletes only stroke #2
+    ux, uy = _btn_center(0)
+    spy.suppress_ink_calls.clear()
+    window.process_tracking_result(_track(ux, uy, 1.20))
+    snap = window.process_tracking_result(_track(ux, uy, 1.70))
+    assert spy.suppress_ink_calls == [True, True]
+    assert snap is not None
+    assert len(snap.completed_strokes) == 1
+    assert snap.active_stroke == ()
+
+    # Dwell on Clear button (0.5s) -> clears remaining stroke #1 without drawing ink
+    cx, cy = _btn_center(1)
+    window.process_tracking_result(_track(cx, cy, 2.00))
+    snap = window.process_tracking_result(_track(cx, cy, 2.50))
+    assert snap is not None
+    assert snap.completed_strokes == ()
+    assert snap.active_stroke == ()
+
+    # Dwell on Copy button (0.5s) -> copies output_text to clipboard with visual confirmation
+    kx, ky = _btn_center(2)
+    actions: list[str] = []
+    window.dwell_action_triggered.connect(actions.append)
+    window.process_tracking_result(_track(kx, ky, 2.80))
+    window.process_tracking_result(_track(kx, ky, 3.30))
+
+    clipboard = QApplication.clipboard()
+    assert clipboard is not None
+    assert clipboard.text() == "LAB42"
+    assert actions == [DwellButtonId.COPY]
+    assert "Đã sao chép!" in window.feedback_message
+
+    # Mouse/toolbar button fallback also undoes and clears strokes cleanly
+    window.process_tracking_result(_track(0.20, 0.50, 3.50))
+    window.process_tracking_result(_track(0.20, 0.50, 3.70))
+    window.process_tracking_result(_track(0.50, 0.50, 3.80))
+    snap = window.process_tracking_result(_track(0.50, 0.50, 4.00))
+    assert snap is not None and len(snap.completed_strokes) == 1
+
+    window.undo_stroke_button.click()
+    assert window.interaction_snapshot is not None
+    assert window.interaction_snapshot.completed_strokes == ()
+
+    window.process_tracking_result(_track(0.20, 0.60, 4.20))
+    window.process_tracking_result(_track(0.20, 0.60, 4.40))
+    window.process_tracking_result(_track(0.50, 0.60, 4.50))
+    window.clear_canvas_button.click()
+    assert window.interaction_snapshot is not None
+    assert window.interaction_snapshot.completed_strokes == ()
+    assert window.interaction_snapshot.active_stroke == ()
+
+    window.close()
+    qt_app.processEvents()

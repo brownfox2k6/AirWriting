@@ -1,12 +1,12 @@
-"""Aspect-ratio-preserving webcam viewport with crisp Active ROI and multi-stroke canvas."""
+"""Aspect-ratio-preserving webcam viewport with Active ROI, dwell buttons, and ink canvas."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any, cast
 
-from PyQt6.QtCore import QPointF, QRect, Qt
-from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPaintEvent, QPen
+from PyQt6.QtCore import QPointF, QRect, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter, QPaintEvent, QPen
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from airwriting.config import ROIConfig
@@ -19,13 +19,16 @@ from airwriting.core.roi import (
 from airwriting.core.tracking import TrackingResult, TrackingState
 from airwriting.interaction.hand_pose import HandPose
 from airwriting.interaction.state_machine import InteractionSnapshot, InteractionState
+from airwriting.ui.dwell_buttons import DwellButtonRegion, DwellButtonState
 from airwriting.ui.visual_feedback import draw_dual_coded_cursor, draw_stroke_polyline
 
 OverlayRenderer = Callable[[QPainter, ROIRect, ROIRect], None]
 
 
 class CameraViewWidget(QWidget):
-    """Displays mirrored webcam frames with Active ROI overlay and multi-stroke ink canvas."""
+    """Displays mirrored webcam frames with Active ROI, dwell buttons, and ink canvas."""
+
+    dwell_button_clicked = pyqtSignal(str, arguments=["button_id"])
 
     def __init__(self, roi: ROIConfig, *, parent: QWidget | None = None) -> None:
         super().__init__(cast(Any, parent))
@@ -36,6 +39,8 @@ class CameraViewWidget(QWidget):
         self._tracking_result: TrackingResult | None = None
         self._hand_pose: HandPose = HandPose.UNKNOWN
         self._interaction_snapshot: InteractionSnapshot | None = None
+        self._dwell_button_state: DwellButtonState | None = None
+        self._feedback_banner: str = ""
         self.setMinimumSize(480, 360)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -58,6 +63,14 @@ class CameraViewWidget(QWidget):
     @property
     def interaction_snapshot(self) -> InteractionSnapshot | None:
         return self._interaction_snapshot
+
+    @property
+    def dwell_button_state(self) -> DwellButtonState | None:
+        return self._dwell_button_state
+
+    @property
+    def feedback_banner(self) -> str:
+        return self._feedback_banner
 
     def set_roi(self, roi: ROIConfig) -> None:
         self._roi = roi
@@ -85,11 +98,22 @@ class CameraViewWidget(QWidget):
         self._interaction_snapshot = snapshot
         self.update()
 
+    def set_dwell_button_state(self, state: DwellButtonState | None) -> None:
+        """Update the virtual top-edge dwell buttons and their progress indicators."""
+        self._dwell_button_state = state
+        self.update()
+
+    def set_feedback_banner(self, message: str) -> None:
+        """Show (or clear when empty) a short visual confirmation toast on the viewport."""
+        self._feedback_banner = message
+        self.update()
+
     def set_status_message(self, message: str) -> None:
         self._frame = None
         self._tracking_result = None
         self._hand_pose = HandPose.UNKNOWN
         self._interaction_snapshot = None
+        self._feedback_banner = ""
         self._status_message = message
         self.update()
 
@@ -126,6 +150,17 @@ class CameraViewWidget(QWidget):
         fx, fy = denormalize_point_from_roi(nx, ny, self._roi)
         return (round(v_rect.x + fx * v_rect.width), round(v_rect.y + fy * v_rect.height))
 
+    def dwell_button_widget_rect(self, button_id: str) -> ROIRect | None:
+        """Return widget pixel bounds for the named virtual dwell button, or None."""
+        v_rect = self.video_rect()
+        state = self._dwell_button_state
+        if v_rect is None or state is None:
+            return None
+        for region in state.regions:
+            if region.button_id == button_id:
+                return self._region_to_widget_rect(region, v_rect)
+        return None
+
     def cursor_widget_pos(self) -> tuple[int, int] | None:
         """Return widget pixel `(x, y)` of the hover cursor when in `State 1`, else None."""
         v_rect = self.video_rect()
@@ -136,6 +171,24 @@ class CameraViewWidget(QWidget):
             return None
         fx, fy = res.frame_point
         return (round(v_rect.x + fx * v_rect.width), round(v_rect.y + fy * v_rect.height))
+
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:
+        if (
+            event is not None
+            and event.button() == Qt.MouseButton.LeftButton
+            and self._dwell_button_state is not None
+        ):
+            v_rect = self.video_rect()
+            if v_rect is not None:
+                pos = event.position()
+                px, py = pos.x(), pos.y()
+                for region in self._dwell_button_state.regions:
+                    rect = self._region_to_widget_rect(region, v_rect)
+                    if rect.x <= px <= rect.right and rect.y <= py <= rect.bottom:
+                        self.dwell_button_clicked.emit(region.button_id)
+                        event.accept()
+                        return
+        super().mousePressEvent(event)
 
     def paintEvent(self, event: QPaintEvent | None) -> None:
         painter = QPainter(self)
@@ -149,11 +202,15 @@ class CameraViewWidget(QWidget):
 
             r_rect = roi_in_viewport(self._roi, v_rect)
             self._draw_roi_overlay(painter, v_rect, r_rect)
+            if self._dwell_button_state is not None:
+                self._draw_dwell_buttons(painter, v_rect, self._dwell_button_state)
             if self._interaction_snapshot is not None:
                 self._draw_interaction_strokes(painter, v_rect, self._interaction_snapshot)
                 self._draw_interaction_cursor(painter, v_rect, self._interaction_snapshot)
             else:
                 self._draw_hover_cursor(painter)
+            if self._feedback_banner:
+                self._draw_feedback_banner(painter, r_rect, self._feedback_banner)
             self._draw_hand_pose_badge(painter, v_rect)
 
             if self._overlay_renderer is not None:
@@ -174,6 +231,73 @@ class CameraViewWidget(QWidget):
     def _roi_point_to_qpointf(self, nx: float, ny: float, video_rect: ROIRect) -> QPointF:
         fx, fy = denormalize_point_from_roi(nx, ny, self._roi)
         return QPointF(video_rect.x + fx * video_rect.width, video_rect.y + fy * video_rect.height)
+
+    def _region_to_widget_rect(self, region: DwellButtonRegion, video_rect: ROIRect) -> ROIRect:
+        top_left = self._roi_point_to_qpointf(region.x_min, region.y_min, video_rect)
+        bottom_right = self._roi_point_to_qpointf(region.x_max, region.y_max, video_rect)
+        x = round(top_left.x())
+        y = round(top_left.y())
+        width = max(1, round(bottom_right.x()) - x)
+        height = max(1, round(bottom_right.y()) - y)
+        return ROIRect(x=x, y=y, width=width, height=height)
+
+    def _draw_dwell_buttons(
+        self,
+        painter: QPainter,
+        video_rect: ROIRect,
+        state: DwellButtonState,
+    ) -> None:
+        font = QFont()
+        font.setPointSize(9)
+        font.setBold(True)
+        painter.setFont(font)
+
+        for region in state.regions:
+            rect = self._region_to_widget_rect(region, video_rect)
+            qrect = QRect(rect.x, rect.y, rect.width, rect.height)
+            is_hovered = state.hovered_id == region.button_id
+            is_latched = state.latched_id == region.button_id
+
+            bg = QColor(30, 41, 59, 200) if is_hovered else QColor(15, 23, 42, 165)
+            accent = QColor(16, 214, 146) if is_latched else QColor(245, 158, 11)
+            border = accent if is_hovered else QColor(148, 163, 184, 200)
+            painter.setBrush(bg)
+            painter.setPen(QPen(border, 2 if is_hovered else 1))
+            painter.drawRoundedRect(qrect, 6, 6)
+
+            if is_hovered and state.progress > 0.0:
+                fill_width = max(1, round(rect.width * min(1.0, max(0.0, state.progress))))
+                fill_color = QColor(accent.red(), accent.green(), accent.blue(), 125)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(fill_color)
+                painter.drawRoundedRect(QRect(rect.x, rect.y, fill_width, rect.height), 6, 6)
+
+                bar_h = max(3, min(5, rect.height // 6))
+                painter.fillRect(
+                    QRect(rect.x, rect.bottom - bar_h, fill_width, bar_h),
+                    accent,
+                )
+
+            painter.setPen(QColor(248, 250, 252))
+            painter.drawText(qrect, Qt.AlignmentFlag.AlignCenter, region.label)
+
+    def _draw_feedback_banner(self, painter: QPainter, roi_rect: ROIRect, message: str) -> None:
+        font = QFont()
+        font.setPointSize(10)
+        font.setBold(True)
+        painter.setFont(font)
+
+        banner_w = min(220, max(120, roi_rect.width - 24))
+        banner_h = 28
+        bx = roi_rect.x + (roi_rect.width - banner_w) // 2
+        by = roi_rect.y + round(roi_rect.height * 0.16)
+        banner_rect = QRect(bx, by, banner_w, banner_h)
+
+        painter.setBrush(QColor(16, 185, 129, 225))
+        painter.setPen(QPen(QColor(236, 253, 245), 1))
+        painter.drawRoundedRect(banner_rect, 6, 6)
+        painter.setPen(QColor(15, 23, 42))
+        painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, message)
 
     def _draw_interaction_strokes(
         self,
@@ -233,12 +357,13 @@ class CameraViewWidget(QWidget):
         painter.setPen(pen)
         painter.drawRect(QRect(rx, ry, rw, rh))
 
-        # Corner label badge
+        # Corner label badge (placed above ROI border when dwell buttons occupy top strip)
         badge_font = QFont()
         badge_font.setPointSize(9)
         badge_font.setBold(True)
         painter.setFont(badge_font)
-        label_rect = QRect(rx + 6, ry + 4, 110, 20)
+        label_y = max(vy + 2, ry - 22) if self._dwell_button_state is not None else ry + 4
+        label_rect = QRect(rx + 6, label_y, 110, 20)
         painter.fillRect(label_rect, QColor(0, 0, 0, 140))
         painter.setPen(QColor(0, 220, 130))
         painter.drawText(label_rect, Qt.AlignmentFlag.AlignCenter, "ACTIVE ROI")
