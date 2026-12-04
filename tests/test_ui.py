@@ -6,14 +6,21 @@ import time
 
 import numpy as np
 from numpy.typing import NDArray
-from PyQt6.QtCore import QCoreApplication
-from PyQt6.QtGui import QImage
+from PyQt6.QtCore import QCoreApplication, Qt
+from PyQt6.QtGui import QImage, QKeyEvent
+from PyQt6.QtTest import QTest
 
-from airwriting.config import ROIConfig, load_config
+from airwriting.config import AppConfig, ROIConfig, load_config
 from airwriting.core.camera import Handedness
 from airwriting.core.roi import ROIRect
-from airwriting.core.tracking import INDEX_FINGER_TIP, DetectedHand, TrackingState
+from airwriting.core.tracking import (
+    INDEX_FINGER_TIP,
+    DetectedHand,
+    TrackingResult,
+    TrackingState,
+)
 from airwriting.interaction.hand_pose import HandPose
+from airwriting.interaction.state_machine import InteractionState
 from airwriting.ui.camera_view import CameraViewWidget
 from airwriting.ui.main_window import MainWindow
 from conftest import pump_until
@@ -279,6 +286,388 @@ def test_main_window_displays_live_debounced_hand_pose_and_resets_on_loss(
     window.close()
     qt_app.processEvents()
     assert detector.closed is True
+
+
+def _tracking_result(timestamp_s: float, point: tuple[float, float]) -> TrackingResult:
+    return TrackingResult(
+        state=TrackingState.HOVER,
+        handedness=Handedness.RIGHT,
+        raw_frame_point=point,
+        frame_point=point,
+        roi_point=point,
+        landmarks=None,
+        timestamp=timestamp_s,
+    )
+
+
+def _out_of_range_result(timestamp_s: float) -> TrackingResult:
+    return TrackingResult(
+        state=TrackingState.OUT_OF_RANGE,
+        handedness=None,
+        raw_frame_point=None,
+        frame_point=None,
+        roi_point=None,
+        landmarks=None,
+        timestamp=timestamp_s,
+    )
+
+
+def _new_headless_m3_window(
+    qt_app: QCoreApplication,
+    *,
+    config: AppConfig | None = None,
+) -> MainWindow:
+    window = MainWindow(load_config() if config is None else config, auto_start=False)
+    window.show()
+    window.setFocus()
+    qt_app.processEvents()
+    _send_tracking(window, 0.0, (0.5, 0.5))
+    return window
+
+
+def _send_tracking(
+    window: MainWindow,
+    timestamp_s: float,
+    point: tuple[float, float],
+) -> None:
+    window._on_tracking_ready(_tracking_result(timestamp_s, point))
+
+
+def _close_headless_window(qt_app: QCoreApplication, window: MainWindow) -> None:
+    window.close()
+    qt_app.processEvents()
+
+
+def test_main_window_routes_space_and_enter_to_m3_and_renders_committed_sample(
+    qt_app: QCoreApplication,
+) -> None:
+    window = MainWindow(load_config(), auto_start=False)
+    window.show()
+    window.setFocus()
+    qt_app.processEvents()
+
+    window._on_tracking_ready(_tracking_result(12.5, (0.2, 0.3)))
+    assert window.camera_view.interaction_snapshot is not None
+    assert window.camera_view.interaction_snapshot.state is InteractionState.HOVER
+
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(12.6, (0.2, 0.3)))
+    assert window.camera_view.interaction_snapshot is not None
+    assert window.camera_view.interaction_snapshot.state is InteractionState.INKING
+
+    window._on_tracking_ready(_tracking_result(12.8, (0.4, 0.5)))
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(12.9, (0.5, 0.6)))
+    waiting = window.camera_view.interaction_snapshot
+    assert waiting is not None
+    assert waiting.state is InteractionState.WAITING_NEXT_STROKE
+    assert len(waiting.completed_strokes) == 1
+
+    QTest.keyPress(window, Qt.Key.Key_Return)
+    window._on_tracking_ready(_tracking_result(13.0, (0.5, 0.6)))
+    committed = window.camera_view.interaction_snapshot
+    assert committed is not None
+    assert committed.state is InteractionState.COMMITTED
+    assert committed.committed_sample is not None
+    assert len(committed.committed_sample.strokes) == 1
+    # TrackingResult.timestamp is seconds, and the buffer rebases sample times to stroke start.
+    assert abs(committed.committed_sample.strokes[0].points[-1].t - 0.2) < 1e-9
+
+    QTest.keyRelease(window, Qt.Key.Key_Return)
+    window._on_tracking_ready(_tracking_result(13.1, (0.5, 0.6)))
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(13.2, (0.2, 0.3)))
+    window._on_tracking_ready(_tracking_result(13.3, (0.3, 0.4)))
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(13.4, (0.3, 0.4)))
+    QTest.keyPress(window, Qt.Key.Key_Enter)
+    window._on_tracking_ready(_tracking_result(13.5, (0.3, 0.4)))
+    enter_committed = window.camera_view.interaction_snapshot
+    assert enter_committed is not None
+    assert enter_committed.state is InteractionState.COMMITTED
+    assert enter_committed.committed_sample is not None
+
+    QTest.keyRelease(window, Qt.Key.Key_Enter)
+    window.close()
+    qt_app.processEvents()
+
+
+def test_main_window_ignores_auto_repeat_space_release_and_resets_m3_on_stop(
+    qt_app: QCoreApplication,
+) -> None:
+    source = RepeatingFrameSource(open_ok=True)
+    window = MainWindow(load_config(), frame_source_factory=lambda: source, auto_start=False)
+    window.show()
+    window.setFocus()
+    qt_app.processEvents()
+    window._on_tracking_ready(_tracking_result(20.0, (0.3, 0.4)))
+
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(20.1, (0.3, 0.4)))
+    repeat_release = QKeyEvent(
+        QKeyEvent.Type.KeyRelease,
+        Qt.Key.Key_Space,
+        Qt.KeyboardModifier.NoModifier,
+        " ",
+        True,
+        1,
+    )
+    qt_app.sendEvent(window, repeat_release)
+    window._on_tracking_ready(_tracking_result(20.2, (0.4, 0.5)))
+    still_inking = window.camera_view.interaction_snapshot
+    assert still_inking is not None
+    assert still_inking.state is InteractionState.INKING
+    repeat_press = QKeyEvent(
+        QKeyEvent.Type.KeyPress,
+        Qt.Key.Key_Space,
+        Qt.KeyboardModifier.NoModifier,
+        " ",
+        True,
+        1,
+    )
+    qt_app.sendEvent(window, repeat_press)
+    window._on_tracking_ready(_tracking_result(20.25, (0.45, 0.55)))
+    assert window.camera_view.interaction_snapshot is not None
+    assert window.camera_view.interaction_snapshot.state is InteractionState.INKING
+
+    window.stop_camera()
+    assert window.camera_view.interaction_snapshot is None
+    window.start_camera()
+    assert window.camera_view.interaction_snapshot is None
+    assert pump_until(qt_app, lambda: source.read_count > 0)
+    window.stop_camera()
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(20.3, (0.5, 0.6)))
+    reset_snapshot = window.camera_view.interaction_snapshot
+    assert reset_snapshot is not None
+    assert reset_snapshot.state is InteractionState.HOVER
+    assert reset_snapshot.active_stroke == ()
+
+    window.close()
+    qt_app.processEvents()
+    assert window.camera_view.interaction_snapshot is None
+
+
+def test_main_window_handles_space_when_a_child_control_has_focus(
+    qt_app: QCoreApplication,
+) -> None:
+    window = MainWindow(load_config(), auto_start=False)
+    window.show()
+    window.right_hand_button.setFocus()
+    qt_app.processEvents()
+    window._on_tracking_ready(_tracking_result(30.0, (0.3, 0.4)))
+
+    QTest.keyPress(window.right_hand_button, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(30.1, (0.3, 0.4)))
+    snapshot = window.camera_view.interaction_snapshot
+    assert snapshot is not None
+    assert snapshot.state is InteractionState.INKING
+
+    window._on_tracking_ready(_tracking_result(30.15, (0.35, 0.45)))
+    QTest.keyRelease(window.right_hand_button, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(30.2, (0.4, 0.5)))
+    snapshot = window.camera_view.interaction_snapshot
+    assert snapshot is not None
+    assert snapshot.state is InteractionState.WAITING_NEXT_STROKE
+
+    window.close()
+    qt_app.processEvents()
+
+
+def test_m3_headless_qt_writes_and_commits_three_strokes(qt_app: QCoreApplication) -> None:
+    window = _new_headless_m3_window(qt_app)
+
+    for stroke_index, (start, end) in enumerate(
+        (
+            ((0.1, 0.2), (0.2, 0.2)),
+            ((0.3, 0.4), (0.4, 0.4)),
+            ((0.5, 0.6), (0.6, 0.6)),
+        )
+    ):
+        start_t = 1.0 + stroke_index
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        _send_tracking(window, start_t, start)
+        assert window.camera_view.interaction_snapshot is not None
+        assert window.camera_view.interaction_snapshot.state is InteractionState.INKING
+        _send_tracking(window, start_t + 0.2, end)
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        _send_tracking(window, start_t + 0.3, end)
+
+        waiting = window.camera_view.interaction_snapshot
+        assert waiting is not None
+        assert waiting.state is InteractionState.WAITING_NEXT_STROKE
+        assert len(waiting.completed_strokes) == stroke_index + 1
+        assert waiting.active_stroke == ()
+
+    QTest.keyPress(window, Qt.Key.Key_Return)
+    _send_tracking(window, 3.4, (0.6, 0.6))
+    committed = window.camera_view.interaction_snapshot
+    assert committed is not None
+    assert committed.state is InteractionState.COMMITTED
+    sample = committed.committed_sample
+    assert sample is not None
+    assert sample.label == "0"
+    assert sample.writer_id == "DEMO"
+    assert sample.mechanism == "M3_spacebar"
+    assert sample.num_strokes == 3
+    assert [len(stroke.points) for stroke in sample.strokes] == [2, 2, 2]
+    assert [(stroke.points[0].x, stroke.points[-1].x) for stroke in sample.strokes] == [
+        (0.1, 0.2),
+        (0.3, 0.4),
+        (0.5, 0.6),
+    ]
+    assert [stroke.points[0].t for stroke in sample.strokes] == [0.0, 1.0, 2.0]
+
+    QTest.keyRelease(window, Qt.Key.Key_Return)
+    _close_headless_window(qt_app, window)
+
+
+def test_m3_headless_qt_enter_without_strokes_does_not_commit(
+    qt_app: QCoreApplication,
+) -> None:
+    window = _new_headless_m3_window(qt_app)
+
+    QTest.keyPress(window, Qt.Key.Key_Enter)
+    _send_tracking(window, 0.1, (0.5, 0.5))
+    snapshot = window.camera_view.interaction_snapshot
+    assert snapshot is not None
+    assert snapshot.state is InteractionState.HOVER
+    assert snapshot.completed_strokes == ()
+    assert snapshot.active_stroke == ()
+    assert snapshot.committed_sample is None
+
+    QTest.keyRelease(window, Qt.Key.Key_Enter)
+    _close_headless_window(qt_app, window)
+
+
+def test_m3_headless_qt_auto_repeat_does_not_interrupt_and_release_finishes_stroke(
+    qt_app: QCoreApplication,
+) -> None:
+    window = _new_headless_m3_window(qt_app)
+
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    _send_tracking(window, 1.0, (0.2, 0.2))
+    _send_tracking(window, 1.1, (0.4, 0.4))
+    repeat_release = QKeyEvent(
+        QKeyEvent.Type.KeyRelease,
+        Qt.Key.Key_Space,
+        Qt.KeyboardModifier.NoModifier,
+        " ",
+        True,
+        1,
+    )
+    qt_app.sendEvent(window, repeat_release)
+    _send_tracking(window, 1.2, (0.6, 0.6))
+    still_inking = window.camera_view.interaction_snapshot
+    assert still_inking is not None
+    assert still_inking.state is InteractionState.INKING
+    assert len(still_inking.active_stroke) == 3
+
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    _send_tracking(window, 1.3, (0.6, 0.6))
+    completed = window.camera_view.interaction_snapshot
+    assert completed is not None
+    assert completed.state is InteractionState.WAITING_NEXT_STROKE
+    assert completed.active_stroke == ()
+    assert len(completed.completed_strokes) == 1
+    assert len(completed.completed_strokes[0].points) == 3
+
+    QTest.keyPress(window, Qt.Key.Key_Return)
+    _send_tracking(window, 1.4, (0.6, 0.6))
+    committed = window.camera_view.interaction_snapshot
+    assert committed is not None
+    assert committed.committed_sample is not None
+    assert committed.committed_sample.num_strokes == 1
+    assert len(committed.committed_sample.strokes[0].points) == 3
+
+    QTest.keyRelease(window, Qt.Key.Key_Return)
+    _close_headless_window(qt_app, window)
+
+
+def test_m3_headless_qt_tracking_loss_finishes_stroke_and_reentry_stays_pen_up(
+    qt_app: QCoreApplication,
+) -> None:
+    window = _new_headless_m3_window(qt_app)
+
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    _send_tracking(window, 1.0, (0.1, 0.2))
+    _send_tracking(window, 1.1, (0.2, 0.3))
+    window._on_tracking_ready(_out_of_range_result(1.2))
+
+    lost = window.camera_view.interaction_snapshot
+    assert lost is not None
+    assert lost.state is InteractionState.OUT_OF_RANGE
+    assert lost.active_stroke == ()
+    assert len(lost.completed_strokes) == 1
+    assert len(lost.completed_strokes[0].points) == 2
+
+    _send_tracking(window, 1.3, (0.8, 0.8))
+    returned = window.camera_view.interaction_snapshot
+    assert returned is not None
+    assert returned.state is InteractionState.WAITING_NEXT_STROKE
+    assert returned.active_stroke == ()
+    assert len(returned.completed_strokes) == 1
+
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    _send_tracking(window, 1.4, (0.8, 0.8))
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    _send_tracking(window, 1.5, (0.8, 0.8))
+    _send_tracking(window, 1.6, (0.9, 0.9))
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    _send_tracking(window, 1.7, (0.9, 0.9))
+
+    two_strokes = window.camera_view.interaction_snapshot
+    assert two_strokes is not None
+    assert two_strokes.state is InteractionState.WAITING_NEXT_STROKE
+    assert len(two_strokes.completed_strokes) == 2
+    assert [len(stroke.points) for stroke in two_strokes.completed_strokes] == [2, 2]
+
+    QTest.keyPress(window, Qt.Key.Key_Return)
+    _send_tracking(window, 1.8, (0.9, 0.9))
+    committed = window.camera_view.interaction_snapshot
+    assert committed is not None
+    sample = committed.committed_sample
+    assert sample is not None
+    assert sample.num_strokes == 2
+    assert sample.strokes[0].points[-1].x == 0.2
+    assert sample.strokes[1].points[0].x == 0.8
+    assert abs(sample.path_length() - (2**0.5 * 0.1 + 2**0.5 * 0.1)) < 1e-9
+
+    QTest.keyRelease(window, Qt.Key.Key_Return)
+    _close_headless_window(qt_app, window)
+
+
+def test_m3_headless_qt_timeout_progress_and_commit_use_tracking_time(
+    qt_app: QCoreApplication,
+) -> None:
+    config = load_config(
+        overrides={"m3_spacebar": {"commit_timeout_s": 0.5, "use_timeout_commit": True}}
+    )
+    window = _new_headless_m3_window(qt_app, config=config)
+
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    _send_tracking(window, 5.0, (0.2, 0.2))
+    _send_tracking(window, 5.2, (0.4, 0.4))
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    _send_tracking(window, 5.3, (0.4, 0.4))
+
+    _send_tracking(window, 5.55, (0.4, 0.4))
+    progress = window.camera_view.interaction_snapshot
+    assert progress is not None
+    assert progress.state is InteractionState.WAITING_NEXT_STROKE
+    assert abs(progress.progress - 0.5) < 1e-9
+    assert len(progress.completed_strokes) == 1
+
+    _send_tracking(window, 5.8, (0.4, 0.4))
+    committed = window.camera_view.interaction_snapshot
+    assert committed is not None
+    assert committed.state is InteractionState.COMMITTED
+    assert committed.progress == 1.0
+    assert committed.committed_sample is not None
+    assert committed.committed_sample.num_strokes == 1
+    assert abs(committed.committed_sample.duration_s - 0.2) < 1e-9
+
+    _close_headless_window(qt_app, window)
 
 
 def test_main_window_filters_one_frame_pose_flicker_via_debounce(

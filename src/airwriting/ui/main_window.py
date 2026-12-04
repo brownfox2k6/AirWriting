@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PyQt6.QtCore import QTimer, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QImage, QKeySequence, QShortcut
+from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QCloseEvent, QImage, QKeyEvent, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -22,6 +22,7 @@ from airwriting.config import AppConfig
 from airwriting.core.camera import CameraWorker, FrameSource, Handedness, OpenCVFrameSource
 from airwriting.core.tracking import HandDetector, HandTracker, TrackingResult, TrackingState
 from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
+from airwriting.interaction.m3_spacebar import M3SpacebarMechanism
 from airwriting.interaction.state_machine import (
     InteractionMechanism,
     InteractionSnapshot,
@@ -65,7 +66,11 @@ class MainWindow(QMainWindow):
             else lambda: OpenCVFrameSource(camera_index=self._camera_index)
         )
         self._hand_detector_factory = hand_detector_factory
-        self._interaction_mechanism: InteractionMechanism | None = interaction_mechanism
+        self._interaction_mechanism: InteractionMechanism | None = (
+            interaction_mechanism
+            if interaction_mechanism is not None
+            else M3SpacebarMechanism(config)
+        )
         self._interaction_snapshot: InteractionSnapshot | None = None
         self._dwell_buttons: DwellButtonController = (
             dwell_button_controller
@@ -91,7 +96,7 @@ class MainWindow(QMainWindow):
             DwellButtonState(regions=self._dwell_buttons.regions)
         )
         self._camera_view.dwell_button_clicked.connect(self._handle_dwell_action)
-
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._tracking_state_label = QLabel(TrackingState.OUT_OF_RANGE.display_label, parent=self)
         self._pose_label = QLabel(f"Dáng tay: {HandPose.UNKNOWN.display_label}", parent=self)
         self._fps_label = QLabel("FPS: 0.0", parent=self)
@@ -146,6 +151,8 @@ class MainWindow(QMainWindow):
 
         self._setup_shortcuts()
         self._build_layout()
+        for child in self.findChildren(QWidget):
+            child.installEventFilter(self)
 
         if auto_start:
             self.start_camera()
@@ -467,6 +474,7 @@ class MainWindow(QMainWindow):
                 pass
             worker.stop()
             worker.deleteLater()
+        self._reset_interaction_state()
         self._tracker = None
         self._set_tracking_result(None)
         self._reset_hand_pose()
@@ -487,6 +495,12 @@ class MainWindow(QMainWindow):
         self._pose_debouncer.reset()
         self._set_hand_pose(HandPose.UNKNOWN)
 
+    def _reset_interaction_state(self) -> None:
+        if self._interaction_mechanism is not None:
+            self._interaction_mechanism.reset()
+        self._interaction_snapshot = None
+        self._camera_view.set_interaction_snapshot(None)
+
     def _on_frame_ready(self, image: QImage, fps: float) -> None:
         self._fps = fps
         if image.height() > 0:
@@ -498,12 +512,73 @@ class MainWindow(QMainWindow):
         self.process_tracking_result(result)
 
     def _on_camera_error(self, message: str) -> None:
+        self._reset_interaction_state()
         self._fps = 0.0
         self._fps_label.setText("FPS: 0.0")
         self._set_tracking_result(None)
         self._reset_hand_pose()
         self._dwell_buttons.reset()
         self._camera_view.set_status_message(message)
+
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:
+        if event is None:
+            super().keyPressEvent(event)
+            return
+        if event.isAutoRepeat():
+            event.accept()
+            return
+        if isinstance(self._interaction_mechanism, M3SpacebarMechanism):
+            if event.key() == Qt.Key.Key_Space:
+                self._interaction_mechanism.on_space_pressed()
+                event.accept()
+                return
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._interaction_mechanism.on_enter_pressed()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event: QKeyEvent | None) -> None:
+        if event is None:
+            super().keyReleaseEvent(event)
+            return
+        if event.isAutoRepeat():
+            event.accept()
+            return
+        if isinstance(self._interaction_mechanism, M3SpacebarMechanism):
+            if event.key() == Qt.Key.Key_Space:
+                self._interaction_mechanism.on_space_released()
+                event.accept()
+                return
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                event.accept()
+                return
+        super().keyReleaseEvent(event)
+
+    def eventFilter(self, watched: QObject, event: QEvent | None) -> bool:
+        if event is None:
+            return False
+        if isinstance(event, QKeyEvent):
+            if event.isAutoRepeat():
+                event.accept()
+                return True
+            if event.type() is QEvent.Type.KeyPress:
+                if event.key() in (
+                    Qt.Key.Key_Space,
+                    Qt.Key.Key_Return,
+                    Qt.Key.Key_Enter,
+                ):
+                    self.keyPressEvent(event)
+                    return True
+            elif event.type() is QEvent.Type.KeyRelease:
+                if event.key() in (
+                    Qt.Key.Key_Space,
+                    Qt.Key.Key_Return,
+                    Qt.Key.Key_Enter,
+                ):
+                    self.keyReleaseEvent(event)
+                    return True
+        return False
 
     def closeEvent(self, event: QCloseEvent | None) -> None:
         self._feedback_timer.stop()
