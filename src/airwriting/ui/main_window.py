@@ -1,15 +1,17 @@
-"""Main PyQt6 application window with mirrored webcam, Active ROI, FPS, and handedness toggle."""
+"""Main PyQt6 application window with mirrored webcam, Active ROI, dwell controls, & output bar."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 
-from PyQt6.QtCore import QEvent, QObject, Qt, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QImage, QKeyEvent
+from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QCloseEvent, QImage, QKeyEvent, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QPushButton,
     QVBoxLayout,
@@ -21,13 +23,27 @@ from airwriting.core.camera import CameraWorker, FrameSource, Handedness, OpenCV
 from airwriting.core.tracking import HandDetector, HandTracker, TrackingResult, TrackingState
 from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
 from airwriting.interaction.m3_spacebar import M3SpacebarMechanism
+from airwriting.interaction.state_machine import (
+    InteractionMechanism,
+    InteractionSnapshot,
+    InteractionState,
+)
 from airwriting.ui.camera_view import CameraViewWidget
+from airwriting.ui.dwell_buttons import (
+    DwellButtonController,
+    DwellButtonId,
+    DwellButtonState,
+    OutputTextBuffer,
+)
 
 
 class MainWindow(QMainWindow):
-    """Primary AirWriting PyQt6 window hosting the webcam viewport and live controls."""
+    """Primary AirWriting PyQt6 window hosting webcam viewport, dwell controls, and output bar."""
 
     handedness_changed = pyqtSignal(object, arguments=["handedness"])
+    text_changed = pyqtSignal(str, arguments=["text"])
+    dwell_action_triggered = pyqtSignal(str, arguments=["button_id"])
+    sample_committed = pyqtSignal(object, arguments=["sample"])
 
     def __init__(
         self,
@@ -35,6 +51,8 @@ class MainWindow(QMainWindow):
         *,
         frame_source_factory: Callable[[], FrameSource] | None = None,
         hand_detector_factory: Callable[[], HandDetector] | None = None,
+        interaction_mechanism: InteractionMechanism | None = None,
+        dwell_button_controller: DwellButtonController | None = None,
         camera_index: int = 0,
         auto_start: bool = True,
         parent: QWidget | None = None,
@@ -48,20 +66,36 @@ class MainWindow(QMainWindow):
             else lambda: OpenCVFrameSource(camera_index=self._camera_index)
         )
         self._hand_detector_factory = hand_detector_factory
+        self._interaction_mechanism: InteractionMechanism | None = (
+            interaction_mechanism
+            if interaction_mechanism is not None
+            else M3SpacebarMechanism(config)
+        )
+        self._interaction_snapshot: InteractionSnapshot | None = None
+        self._dwell_buttons: DwellButtonController = (
+            dwell_button_controller
+            if dwell_button_controller is not None
+            else DwellButtonController()
+        )
+        self._text_buffer = OutputTextBuffer()
+        self._feedback_message = ""
         self._handedness = Handedness.RIGHT
         self._fps = 0.0
         self._frame_aspect_ratio = 1.0
         self._tracking_result: TrackingResult | None = None
         self._hand_pose = HandPose.UNKNOWN
         self._pose_debouncer = PoseDebouncer(debounce_s=config.m2_gesture.debounce_s)
-        self._m3_mechanism = M3SpacebarMechanism(config)
         self._tracker: HandTracker | None = None
         self._worker: CameraWorker | None = None
 
         self.setWindowTitle("AirWriting — Webcam, Active ROI & Tay thuận")
-        self.resize(960, 680)
+        self.resize(960, 720)
 
         self._camera_view = CameraViewWidget(config.roi, parent=self)
+        self._camera_view.set_dwell_button_state(
+            DwellButtonState(regions=self._dwell_buttons.regions)
+        )
+        self._camera_view.dwell_button_clicked.connect(self._handle_dwell_action)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._tracking_state_label = QLabel(TrackingState.OUT_OF_RANGE.display_label, parent=self)
         self._pose_label = QLabel(f"Dáng tay: {HandPose.UNKNOWN.display_label}", parent=self)
@@ -89,12 +123,52 @@ class MainWindow(QMainWindow):
         self.retry_button = QPushButton("Thử lại", parent=self)
         self.retry_button.clicked.connect(self.start_camera)
 
+        # Demo Mode output text buffer bar & fallback click/keyboard controls
+        self._output_label = QLabel("Chuỗi:", parent=self)
+        self.output_text_display = QLineEdit(parent=self)
+        self.output_text_display.setReadOnly(True)
+        self.output_text_display.setPlaceholderText("Các ký tự đã commit sẽ hiện ở đây...")
+
+        self.undo_stroke_button = QPushButton("Undo 1 nét", parent=self)
+        self.undo_stroke_button.clicked.connect(self.undo_last_stroke)
+
+        self.clear_canvas_button = QPushButton("Clear chữ", parent=self)
+        self.clear_canvas_button.clicked.connect(self.clear_canvas)
+
+        self.backspace_button = QPushButton("Backspace", parent=self)
+        self.backspace_button.clicked.connect(self.backspace_character)
+
+        self.clear_text_button = QPushButton("Xóa chuỗi", parent=self)
+        self.clear_text_button.clicked.connect(self.clear_output_text)
+
+        self.copy_button = QPushButton("Copy", parent=self)
+        self.copy_button.clicked.connect(self.copy_text_to_clipboard)
+
+        self._feedback_label = QLabel("", parent=self)
+        self._feedback_timer = QTimer(self)
+        self._feedback_timer.setSingleShot(True)
+        self._feedback_timer.timeout.connect(self._clear_feedback)
+
+        self._setup_shortcuts()
         self._build_layout()
         for child in self.findChildren(QWidget):
             child.installEventFilter(self)
 
         if auto_start:
             self.start_camera()
+
+    def _setup_shortcuts(self) -> None:
+        self._undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
+        self._undo_shortcut.activated.connect(self.undo_last_stroke)
+
+        self._clear_shortcut = QShortcut(QKeySequence("Escape"), self)
+        self._clear_shortcut.activated.connect(self.clear_canvas)
+
+        self._backspace_shortcut = QShortcut(QKeySequence("Backspace"), self)
+        self._backspace_shortcut.activated.connect(self.backspace_character)
+
+        self._copy_shortcut = QShortcut(QKeySequence("Ctrl+Shift+C"), self)
+        self._copy_shortcut.activated.connect(self.copy_text_to_clipboard)
 
     def _build_layout(self) -> None:
         central = QWidget(self)
@@ -113,7 +187,19 @@ class MainWindow(QMainWindow):
         controls.addWidget(self._fps_label)
         controls.addWidget(self.retry_button)
 
+        output_bar = QHBoxLayout()
+        output_bar.setSpacing(8)
+        output_bar.addWidget(self._output_label)
+        output_bar.addWidget(self.output_text_display, stretch=1)
+        output_bar.addWidget(self.undo_stroke_button)
+        output_bar.addWidget(self.clear_canvas_button)
+        output_bar.addWidget(self.backspace_button)
+        output_bar.addWidget(self.clear_text_button)
+        output_bar.addWidget(self.copy_button)
+        output_bar.addWidget(self._feedback_label)
+
         root_layout.addLayout(controls)
+        root_layout.addLayout(output_bar)
         root_layout.addWidget(self._camera_view, stretch=1)
         self.setCentralWidget(central)
 
@@ -147,6 +233,32 @@ class MainWindow(QMainWindow):
     def hand_pose(self) -> HandPose:
         return self._hand_pose
 
+    @property
+    def output_text(self) -> str:
+        return self._text_buffer.text
+
+    @property
+    def feedback_message(self) -> str:
+        return self._feedback_message
+
+    @property
+    def interaction_mechanism(self) -> InteractionMechanism | None:
+        return self._interaction_mechanism
+
+    @property
+    def interaction_snapshot(self) -> InteractionSnapshot | None:
+        return self._interaction_snapshot
+
+    @property
+    def dwell_button_controller(self) -> DwellButtonController:
+        return self._dwell_buttons
+
+    def set_interaction_mechanism(self, mechanism: InteractionMechanism | None) -> None:
+        """Attach or swap the active InteractionMechanism seam."""
+        self._interaction_mechanism = mechanism
+        self._interaction_snapshot = None
+        self._camera_view.set_interaction_snapshot(None)
+
     def set_handedness(self, handedness: Handedness) -> None:
         """Update dominant writing hand immediately and emit `handedness_changed`."""
         self.right_hand_button.setChecked(handedness is Handedness.RIGHT)
@@ -160,6 +272,154 @@ class MainWindow(QMainWindow):
         self._reset_hand_pose()
         self.handedness_changed.emit(handedness)
 
+    def append_character(self, text: str) -> None:
+        """Append committed character(s) to the Demo Mode output text buffer."""
+        if not text:
+            return
+        self._text_buffer.append(text)
+        self._sync_output_text()
+
+    def backspace_character(self) -> bool:
+        """Delete the last character in the output text buffer."""
+        removed = self._text_buffer.backspace()
+        if removed:
+            self._sync_output_text()
+        return removed
+
+    def clear_output_text(self) -> None:
+        """Clear all characters from the output text buffer."""
+        if self._text_buffer.is_empty:
+            return
+        self._text_buffer.clear()
+        self._sync_output_text()
+
+    def undo_last_stroke(self) -> bool:
+        """Undo the active stroke or the most recent completed stroke on the canvas."""
+        if self._interaction_mechanism is None:
+            return False
+        removed = self._interaction_mechanism.undo_last_stroke()
+        if removed:
+            self._refresh_snapshot_after_undo()
+            self._show_feedback("Đã hoàn tác 1 nét")
+        return removed
+
+    def clear_canvas(self) -> None:
+        """Clear all active and completed strokes currently drawn on the canvas."""
+        if self._interaction_mechanism is None:
+            return
+        self._interaction_mechanism.clear()
+        if self._interaction_snapshot is not None:
+            cleared = InteractionSnapshot(
+                state=InteractionState.HOVER
+                if self._interaction_snapshot.cursor_roi is not None
+                else InteractionState.OUT_OF_RANGE,
+                mechanism_name=self._interaction_mechanism.name,
+                completed_strokes=(),
+                active_stroke=(),
+                cursor_roi=self._interaction_snapshot.cursor_roi,
+                progress=0.0,
+                committed_sample=None,
+            )
+            self._interaction_snapshot = cleared
+            self._camera_view.set_interaction_snapshot(cleared)
+        self._show_feedback("Đã xóa chữ đang viết")
+
+    def copy_text_to_clipboard(self) -> str:
+        """Copy the current output text buffer to QApplication.clipboard() with visual feedback."""
+        text = self.output_text
+        if not text:
+            self._show_feedback("Chuỗi đang trống")
+            return ""
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+        self._show_feedback("Đã sao chép!")
+        return text
+
+    def _sync_output_text(self) -> None:
+        text = self._text_buffer.text
+        self.output_text_display.setText(text)
+        self.text_changed.emit(text)
+
+    def _refresh_snapshot_after_undo(self) -> None:
+        snap = self._interaction_snapshot
+        if snap is None or self._interaction_mechanism is None:
+            return
+        if snap.active_stroke:
+            new_completed = snap.completed_strokes
+            new_active: tuple = ()
+        elif snap.completed_strokes:
+            new_completed = snap.completed_strokes[:-1]
+            new_active = ()
+        else:
+            return
+        new_state = (
+            InteractionState.WAITING_NEXT_STROKE if new_completed else InteractionState.HOVER
+        )
+        updated = InteractionSnapshot(
+            state=new_state if snap.cursor_roi is not None else InteractionState.OUT_OF_RANGE,
+            mechanism_name=self._interaction_mechanism.name,
+            completed_strokes=new_completed,
+            active_stroke=new_active,
+            cursor_roi=snap.cursor_roi,
+            progress=0.0,
+            committed_sample=None,
+        )
+        self._interaction_snapshot = updated
+        self._camera_view.set_interaction_snapshot(updated)
+
+    def _show_feedback(self, message: str, duration_ms: int = 2000) -> None:
+        self._feedback_message = message
+        self._feedback_label.setText(message)
+        self._camera_view.set_feedback_banner(message)
+        self._feedback_timer.start(duration_ms)
+
+    def _clear_feedback(self) -> None:
+        self._feedback_message = ""
+        self._feedback_label.setText("")
+        self._camera_view.set_feedback_banner("")
+
+    def _handle_dwell_action(self, button_id: str) -> None:
+        handlers: dict[str, Callable[[], object]] = {
+            DwellButtonId.UNDO: self.undo_last_stroke,
+            DwellButtonId.CLEAR: self.clear_canvas,
+            DwellButtonId.COPY: self.copy_text_to_clipboard,
+        }
+        action = handlers.get(button_id)
+        if action is not None:
+            action()
+        self.dwell_action_triggered.emit(button_id)
+
+    def process_tracking_result(self, result: TrackingResult) -> InteractionSnapshot | None:
+        """Advance tracking display, virtual dwell buttons, and the interaction mechanism."""
+        self._set_tracking_result(result)
+        raw_pose = classify_hand_pose(result.landmarks, aspect_ratio=self._frame_aspect_ratio)
+        stable_pose = self._pose_debouncer.update(raw_pose, result.timestamp)
+        self._set_hand_pose(stable_pose)
+
+        hover_roi = result.roi_point if result.state is TrackingState.HOVER else None
+        dwell_state = self._dwell_buttons.update(hover_roi, timestamp_s=result.timestamp)
+        self._camera_view.set_dwell_button_state(dwell_state)
+
+        if dwell_state.triggered_id is not None:
+            self._handle_dwell_action(dwell_state.triggered_id)
+
+        if self._interaction_mechanism is None:
+            return None
+
+        snapshot = self._interaction_mechanism.update(
+            result,
+            timestamp_s=result.timestamp,
+            suppress_ink=dwell_state.suppress_ink,
+        )
+        self._interaction_snapshot = snapshot
+        self._camera_view.set_interaction_snapshot(snapshot)
+
+        if snapshot.committed_sample is not None:
+            self.sample_committed.emit(snapshot.committed_sample)
+
+        return snapshot
+
     def start_camera(self) -> None:
         """Start (or restart) the background webcam capture and tracking worker."""
         self.stop_camera()
@@ -167,6 +427,10 @@ class MainWindow(QMainWindow):
         self._fps_label.setText("FPS: 0.0")
         self._set_tracking_result(None)
         self._reset_hand_pose()
+        self._dwell_buttons.reset()
+        self._camera_view.set_dwell_button_state(
+            DwellButtonState(regions=self._dwell_buttons.regions)
+        )
         self._camera_view.set_status_message("Đang kết nối webcam...")
 
         tracker: HandTracker | None = None
@@ -210,11 +474,11 @@ class MainWindow(QMainWindow):
                 pass
             worker.stop()
             worker.deleteLater()
-        self._m3_mechanism.reset()
-        self._camera_view.set_interaction_snapshot(None)
+        self._reset_interaction_state()
         self._tracker = None
         self._set_tracking_result(None)
         self._reset_hand_pose()
+        self._dwell_buttons.reset()
 
     def _set_tracking_result(self, result: TrackingResult | None) -> None:
         self._tracking_result = result
@@ -231,6 +495,12 @@ class MainWindow(QMainWindow):
         self._pose_debouncer.reset()
         self._set_hand_pose(HandPose.UNKNOWN)
 
+    def _reset_interaction_state(self) -> None:
+        if self._interaction_mechanism is not None:
+            self._interaction_mechanism.reset()
+        self._interaction_snapshot = None
+        self._camera_view.set_interaction_snapshot(None)
+
     def _on_frame_ready(self, image: QImage, fps: float) -> None:
         self._fps = fps
         if image.height() > 0:
@@ -239,20 +509,15 @@ class MainWindow(QMainWindow):
         self._camera_view.set_frame(image)
 
     def _on_tracking_ready(self, result: TrackingResult) -> None:
-        self._set_tracking_result(result)
-        snapshot = self._m3_mechanism.update(result, timestamp_s=result.timestamp)
-        self._camera_view.set_interaction_snapshot(snapshot)
-        raw_pose = classify_hand_pose(result.landmarks, aspect_ratio=self._frame_aspect_ratio)
-        stable_pose = self._pose_debouncer.update(raw_pose, result.timestamp)
-        self._set_hand_pose(stable_pose)
+        self.process_tracking_result(result)
 
     def _on_camera_error(self, message: str) -> None:
-        self._m3_mechanism.reset()
-        self._camera_view.set_interaction_snapshot(None)
+        self._reset_interaction_state()
         self._fps = 0.0
         self._fps_label.setText("FPS: 0.0")
         self._set_tracking_result(None)
         self._reset_hand_pose()
+        self._dwell_buttons.reset()
         self._camera_view.set_status_message(message)
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
@@ -262,14 +527,15 @@ class MainWindow(QMainWindow):
         if event.isAutoRepeat():
             event.accept()
             return
-        if event.key() == Qt.Key.Key_Space:
-            self._m3_mechanism.on_space_pressed()
-            event.accept()
-            return
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self._m3_mechanism.on_enter_pressed()
-            event.accept()
-            return
+        if isinstance(self._interaction_mechanism, M3SpacebarMechanism):
+            if event.key() == Qt.Key.Key_Space:
+                self._interaction_mechanism.on_space_pressed()
+                event.accept()
+                return
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._interaction_mechanism.on_enter_pressed()
+                event.accept()
+                return
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event: QKeyEvent | None) -> None:
@@ -279,13 +545,14 @@ class MainWindow(QMainWindow):
         if event.isAutoRepeat():
             event.accept()
             return
-        if event.key() == Qt.Key.Key_Space:
-            self._m3_mechanism.on_space_released()
-            event.accept()
-            return
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            event.accept()
-            return
+        if isinstance(self._interaction_mechanism, M3SpacebarMechanism):
+            if event.key() == Qt.Key.Key_Space:
+                self._interaction_mechanism.on_space_released()
+                event.accept()
+                return
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                event.accept()
+                return
         super().keyReleaseEvent(event)
 
     def eventFilter(self, watched: QObject, event: QEvent | None) -> bool:
@@ -314,5 +581,6 @@ class MainWindow(QMainWindow):
         return False
 
     def closeEvent(self, event: QCloseEvent | None) -> None:
+        self._feedback_timer.stop()
         self.stop_camera()
         super().closeEvent(event)
