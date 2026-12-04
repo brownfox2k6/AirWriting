@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QImage
+from PyQt6.QtCore import QEvent, QObject, Qt, pyqtSignal
+from PyQt6.QtGui import QCloseEvent, QImage, QKeyEvent
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QHBoxLayout,
@@ -20,6 +20,7 @@ from airwriting.config import AppConfig
 from airwriting.core.camera import CameraWorker, FrameSource, Handedness, OpenCVFrameSource
 from airwriting.core.tracking import HandDetector, HandTracker, TrackingResult, TrackingState
 from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
+from airwriting.interaction.m3_spacebar import M3SpacebarMechanism
 from airwriting.ui.camera_view import CameraViewWidget
 
 
@@ -53,6 +54,7 @@ class MainWindow(QMainWindow):
         self._tracking_result: TrackingResult | None = None
         self._hand_pose = HandPose.UNKNOWN
         self._pose_debouncer = PoseDebouncer(debounce_s=config.m2_gesture.debounce_s)
+        self._m3_mechanism = M3SpacebarMechanism(config)
         self._tracker: HandTracker | None = None
         self._worker: CameraWorker | None = None
 
@@ -60,6 +62,7 @@ class MainWindow(QMainWindow):
         self.resize(960, 680)
 
         self._camera_view = CameraViewWidget(config.roi, parent=self)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._tracking_state_label = QLabel(TrackingState.OUT_OF_RANGE.display_label, parent=self)
         self._pose_label = QLabel(f"Dáng tay: {HandPose.UNKNOWN.display_label}", parent=self)
         self._fps_label = QLabel("FPS: 0.0", parent=self)
@@ -87,6 +90,8 @@ class MainWindow(QMainWindow):
         self.retry_button.clicked.connect(self.start_camera)
 
         self._build_layout()
+        for child in self.findChildren(QWidget):
+            child.installEventFilter(self)
 
         if auto_start:
             self.start_camera()
@@ -205,6 +210,8 @@ class MainWindow(QMainWindow):
                 pass
             worker.stop()
             worker.deleteLater()
+        self._m3_mechanism.reset()
+        self._camera_view.set_interaction_snapshot(None)
         self._tracker = None
         self._set_tracking_result(None)
         self._reset_hand_pose()
@@ -233,16 +240,78 @@ class MainWindow(QMainWindow):
 
     def _on_tracking_ready(self, result: TrackingResult) -> None:
         self._set_tracking_result(result)
+        snapshot = self._m3_mechanism.update(result, timestamp_s=result.timestamp)
+        self._camera_view.set_interaction_snapshot(snapshot)
         raw_pose = classify_hand_pose(result.landmarks, aspect_ratio=self._frame_aspect_ratio)
         stable_pose = self._pose_debouncer.update(raw_pose, result.timestamp)
         self._set_hand_pose(stable_pose)
 
     def _on_camera_error(self, message: str) -> None:
+        self._m3_mechanism.reset()
+        self._camera_view.set_interaction_snapshot(None)
         self._fps = 0.0
         self._fps_label.setText("FPS: 0.0")
         self._set_tracking_result(None)
         self._reset_hand_pose()
         self._camera_view.set_status_message(message)
+
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:
+        if event is None:
+            super().keyPressEvent(event)
+            return
+        if event.isAutoRepeat():
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Space:
+            self._m3_mechanism.on_space_pressed()
+            event.accept()
+            return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._m3_mechanism.on_enter_pressed()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event: QKeyEvent | None) -> None:
+        if event is None:
+            super().keyReleaseEvent(event)
+            return
+        if event.isAutoRepeat():
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Space:
+            self._m3_mechanism.on_space_released()
+            event.accept()
+            return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    def eventFilter(self, watched: QObject, event: QEvent | None) -> bool:
+        if event is None:
+            return False
+        if isinstance(event, QKeyEvent):
+            if event.isAutoRepeat():
+                event.accept()
+                return True
+            if event.type() is QEvent.Type.KeyPress:
+                if event.key() in (
+                    Qt.Key.Key_Space,
+                    Qt.Key.Key_Return,
+                    Qt.Key.Key_Enter,
+                ):
+                    self.keyPressEvent(event)
+                    return True
+            elif event.type() is QEvent.Type.KeyRelease:
+                if event.key() in (
+                    Qt.Key.Key_Space,
+                    Qt.Key.Key_Return,
+                    Qt.Key.Key_Enter,
+                ):
+                    self.keyReleaseEvent(event)
+                    return True
+        return False
 
     def closeEvent(self, event: QCloseEvent | None) -> None:
         self.stop_camera()
