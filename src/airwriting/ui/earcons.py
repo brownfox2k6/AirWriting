@@ -1,0 +1,171 @@
+"""Short, non-blocking audio cues for interaction state transitions."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Protocol
+
+import numpy as np
+
+from airwriting.interaction.state_machine import InteractionState
+
+DEFAULT_SAMPLE_RATE = 44_100
+_AMPLITUDE = 0.45
+
+
+class EarconEvent(StrEnum):
+    """The three user-facing interaction sounds."""
+
+    PEN_DOWN = "pen_down"
+    PEN_UP = "pen_up"
+    COMMIT = "commit"
+
+
+class AudioBackend(Protocol):
+    """Boundary for asynchronous playback implementations and deterministic test fakes."""
+
+    def play(self, event: EarconEvent, pcm_data: bytes, sample_rate: int) -> None:
+        """Begin playback and return without waiting for the sound to finish."""
+
+
+class _Playback:
+    """Keep a Qt sink and its PCM buffer alive until asynchronous playback completes."""
+
+    def __init__(self, sink: object, buffer: object) -> None:
+        self.sink = sink
+        self.buffer = buffer
+
+
+class _QtAudioBackend:
+    """Lazy Qt Multimedia backend that streams raw PCM through QAudioSink."""
+
+    def __init__(self) -> None:
+        self._active: set[_Playback] = set()
+
+    def play(self, event: EarconEvent, pcm_data: bytes, sample_rate: int) -> None:
+        from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+        from PyQt6.QtGui import QGuiApplication
+        from PyQt6.QtMultimedia import QAudio, QAudioFormat, QAudioSink, QMediaDevices
+
+        if QGuiApplication.platformName().lower() == "offscreen":
+            raise RuntimeError("Audio output is unavailable on the offscreen platform")
+
+        device = QMediaDevices.defaultAudioOutput()
+        if device.isNull():
+            raise RuntimeError("No audio output device is available")
+
+        audio_format = QAudioFormat()
+        audio_format.setSampleRate(sample_rate)
+        audio_format.setChannelCount(1)
+        audio_format.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+        if not device.isFormatSupported(audio_format):
+            raise RuntimeError("The default audio device does not support the earcon format")
+
+        buffer = QBuffer()
+        buffer.setData(QByteArray(pcm_data))
+        if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
+            raise RuntimeError("Could not open the in-memory earcon buffer")
+
+        sink = QAudioSink(device, audio_format)
+        playback = _Playback(sink, buffer)
+        self._active.add(playback)
+        sink.stateChanged.connect(
+            lambda state, current=playback: (
+                self._finish(current)
+                if state in {QAudio.State.IdleState, QAudio.State.StoppedState}
+                else None
+            )
+        )
+        sink.start(buffer)
+        if sink.error() is not QAudio.Error.NoError:
+            self._finish(playback)
+            raise RuntimeError("Qt could not start earcon playback")
+
+    def _finish(self, playback: _Playback) -> None:
+        if playback not in self._active:
+            return
+        self._active.remove(playback)
+        playback.buffer.close()  # type: ignore[attr-defined]
+        playback.buffer.deleteLater()  # type: ignore[attr-defined]
+        playback.sink.deleteLater()  # type: ignore[attr-defined]
+
+
+class EarconPlayer:
+    """Generate and asynchronously play sounds for selected interaction transitions."""
+
+    def __init__(self, *, backend: AudioBackend | None = None, enabled: bool = True) -> None:
+        self._backend = backend if backend is not None else _QtAudioBackend()
+        self._enabled = enabled
+        self._backend_failed = False
+
+    @property
+    def enabled(self) -> bool:
+        """Whether audio playback is currently requested by the user."""
+        return self._enabled
+
+    @staticmethod
+    def generate_pcm(
+        event: EarconEvent,
+        *,
+        sample_rate: int = DEFAULT_SAMPLE_RATE,
+    ) -> bytes:
+        """Return mono signed 16-bit little-endian PCM with a smooth edge envelope."""
+        if sample_rate <= 0:
+            raise ValueError("sample_rate must be positive")
+
+        duration_s, frequencies = {
+            EarconEvent.PEN_DOWN: (0.06, (220.0,)),
+            EarconEvent.PEN_UP: (0.06, (660.0,)),
+            EarconEvent.COMMIT: (0.10, (523.25, 783.99)),
+        }[event]
+        sample_count = round(duration_s * sample_rate)
+        times = np.arange(sample_count, dtype=np.float64) / sample_rate
+        if len(frequencies) == 1:
+            frequency_track = np.full(sample_count, frequencies[0], dtype=np.float64)
+        else:
+            frequency_track = np.where(times < duration_s / 2, frequencies[0], frequencies[1])
+        phase_steps = 2.0 * np.pi * frequency_track / sample_rate
+        phase = np.cumsum(phase_steps) - phase_steps
+        attack_s = min(0.008, duration_s / 4)
+        release_s = min(0.016, duration_s / 4)
+        attack = np.sin(0.5 * np.pi * np.clip(times / attack_s, 0.0, 1.0)) ** 2
+        release = np.sin(0.5 * np.pi * np.clip((duration_s - times) / release_s, 0.0, 1.0)) ** 2
+        envelope = np.minimum(attack, release)
+        samples = np.rint(_AMPLITUDE * envelope * np.sin(phase) * 32767.0)
+        return samples.astype("<i2").tobytes()
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Enable or mute immediately; reenabling permits a fresh backend attempt."""
+        if enabled and not self._enabled:
+            self._backend_failed = False
+        self._enabled = enabled
+
+    def notify_transition(
+        self,
+        prev_state: InteractionState,
+        next_state: InteractionState,
+    ) -> EarconEvent | None:
+        """Play one event for a defined state transition and return its event kind."""
+        if prev_state is next_state:
+            return None
+
+        event: EarconEvent | None = None
+        if next_state is InteractionState.INKING:
+            event = EarconEvent.PEN_DOWN
+        elif prev_state is InteractionState.INKING and next_state in {
+            InteractionState.WAITING_NEXT_STROKE,
+            InteractionState.HOVER,
+        }:
+            event = EarconEvent.PEN_UP
+        elif next_state is InteractionState.COMMITTED:
+            event = EarconEvent.COMMIT
+
+        if event is None or not self._enabled or self._backend_failed:
+            return None
+
+        try:
+            self._backend.play(event, self.generate_pcm(event), DEFAULT_SAMPLE_RATE)
+        except Exception:
+            self._backend_failed = True
+            return None
+        return event
