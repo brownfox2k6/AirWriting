@@ -20,8 +20,10 @@ from airwriting.core.tracking import (
     TrackingState,
 )
 from airwriting.interaction.hand_pose import HandPose
+from airwriting.interaction.m2_gesture import M2GestureMechanism
 from airwriting.interaction.state_machine import InteractionState
 from airwriting.ui.camera_view import CameraViewWidget
+from airwriting.ui.earcons import EarconEvent, EarconPlayer
 from airwriting.ui.main_window import MainWindow
 from conftest import pump_until
 
@@ -392,6 +394,52 @@ def test_main_window_routes_space_and_enter_to_m3_and_renders_committed_sample(
     qt_app.processEvents()
 
 
+def test_main_window_audio_toggle_suppresses_and_resumes_earcons_immediately(
+    qt_app: QCoreApplication,
+) -> None:
+    class RecordingAudioBackend:
+        def __init__(self) -> None:
+            self.events: list[EarconEvent] = []
+
+        def play(self, event: EarconEvent, pcm_data: bytes, sample_rate: int) -> None:
+            self.events.append(event)
+
+    backend = RecordingAudioBackend()
+    window = MainWindow(
+        load_config(), auto_start=False, earcon_player=EarconPlayer(backend=backend)
+    )
+    window.show()
+    window.setFocus()
+    qt_app.processEvents()
+    window._on_tracking_ready(_tracking_result(10.0, (0.2, 0.3)))
+
+    assert window.audio_toggle_button.isChecked()
+    window.audio_toggle_button.click()
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(10.1, (0.2, 0.3)))
+    window._on_tracking_ready(_tracking_result(10.2, (0.4, 0.5)))
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(10.3, (0.5, 0.6)))
+    assert backend.events == []
+
+    window.audio_toggle_button.click()
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(10.4, (0.5, 0.6)))
+    window._on_tracking_ready(_tracking_result(10.5, (0.6, 0.7)))
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(10.6, (0.7, 0.8)))
+    QTest.keyPress(window, Qt.Key.Key_Return)
+    window._on_tracking_ready(_tracking_result(10.7, (0.7, 0.8)))
+
+    assert backend.events == [
+        EarconEvent.PEN_DOWN,
+        EarconEvent.PEN_UP,
+        EarconEvent.COMMIT,
+    ]
+    window.close()
+    qt_app.processEvents()
+
+
 def test_main_window_ignores_auto_repeat_space_release_and_resets_m3_on_stop(
     qt_app: QCoreApplication,
 ) -> None:
@@ -701,6 +749,21 @@ def test_main_window_filters_one_frame_pose_flicker_via_debounce(
     window.close()
     qt_app.processEvents()
     assert detector.closed is True
+
+
+def test_main_window_forwards_current_frame_aspect_ratio_to_m2(
+    qt_app: QCoreApplication,
+) -> None:
+    config = load_config()
+    mechanism = M2GestureMechanism(config)
+    window = MainWindow(config, interaction_mechanism=mechanism, auto_start=False)
+    window._on_frame_ready(QImage(1920, 1080, QImage.Format.Format_RGB32), 30.0)
+
+    window.process_tracking_result(_tracking_result(1.0, (0.5, 0.5)))
+
+    assert mechanism.aspect_ratio == 16.0 / 9.0
+    window.close()
+    qt_app.processEvents()
 
 
 def test_camera_view_renders_separate_strokes_without_connecting_diagonal(

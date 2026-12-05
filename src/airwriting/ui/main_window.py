@@ -22,6 +22,7 @@ from airwriting.config import AppConfig
 from airwriting.core.camera import CameraWorker, FrameSource, Handedness, OpenCVFrameSource
 from airwriting.core.tracking import HandDetector, HandTracker, TrackingResult, TrackingState
 from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
+from airwriting.interaction.m2_gesture import M2GestureMechanism
 from airwriting.interaction.m3_spacebar import M3SpacebarMechanism
 from airwriting.interaction.state_machine import (
     InteractionMechanism,
@@ -35,6 +36,7 @@ from airwriting.ui.dwell_buttons import (
     DwellButtonState,
     OutputTextBuffer,
 )
+from airwriting.ui.earcons import EarconPlayer
 
 
 class MainWindow(QMainWindow):
@@ -53,6 +55,7 @@ class MainWindow(QMainWindow):
         hand_detector_factory: Callable[[], HandDetector] | None = None,
         interaction_mechanism: InteractionMechanism | None = None,
         dwell_button_controller: DwellButtonController | None = None,
+        earcon_player: EarconPlayer | None = None,
         camera_index: int = 0,
         auto_start: bool = True,
         parent: QWidget | None = None,
@@ -72,6 +75,8 @@ class MainWindow(QMainWindow):
             else M3SpacebarMechanism(config)
         )
         self._interaction_snapshot: InteractionSnapshot | None = None
+        self._last_interaction_state: InteractionState | None = None
+        self._earcon_player = earcon_player if earcon_player is not None else EarconPlayer()
         self._dwell_buttons: DwellButtonController = (
             dwell_button_controller
             if dwell_button_controller is not None
@@ -122,6 +127,12 @@ class MainWindow(QMainWindow):
 
         self.retry_button = QPushButton("Thử lại", parent=self)
         self.retry_button.clicked.connect(self.start_camera)
+
+        self.audio_toggle_button = QPushButton(parent=self)
+        self.audio_toggle_button.setCheckable(True)
+        self.audio_toggle_button.setChecked(self._earcon_player.enabled)
+        self._update_audio_toggle_label(self._earcon_player.enabled)
+        self.audio_toggle_button.toggled.connect(self._set_audio_enabled)
 
         # Demo Mode output text buffer bar & fallback click/keyboard controls
         self._output_label = QLabel("Chuỗi:", parent=self)
@@ -185,6 +196,7 @@ class MainWindow(QMainWindow):
         controls.addWidget(self._tracking_state_label)
         controls.addWidget(self._pose_label)
         controls.addWidget(self._fps_label)
+        controls.addWidget(self.audio_toggle_button)
         controls.addWidget(self.retry_button)
 
         output_bar = QHBoxLayout()
@@ -256,8 +268,25 @@ class MainWindow(QMainWindow):
     def set_interaction_mechanism(self, mechanism: InteractionMechanism | None) -> None:
         """Attach or swap the active InteractionMechanism seam."""
         self._interaction_mechanism = mechanism
-        self._interaction_snapshot = None
-        self._camera_view.set_interaction_snapshot(None)
+        self._publish_interaction_snapshot(None)
+
+    def _update_audio_toggle_label(self, enabled: bool) -> None:
+        self.audio_toggle_button.setText("Âm thanh: Bật" if enabled else "Âm thanh: Tắt")
+
+    def _set_audio_enabled(self, enabled: bool) -> None:
+        self._earcon_player.set_enabled(enabled)
+        self._update_audio_toggle_label(enabled)
+
+    def _publish_interaction_snapshot(self, snapshot: InteractionSnapshot | None) -> None:
+        if snapshot is None:
+            self._interaction_snapshot = None
+            self._last_interaction_state = None
+        else:
+            previous_state = self._last_interaction_state or InteractionState.HOVER
+            self._earcon_player.notify_transition(previous_state, snapshot.state)
+            self._last_interaction_state = snapshot.state
+            self._interaction_snapshot = snapshot
+        self._camera_view.set_interaction_snapshot(snapshot)
 
     def set_handedness(self, handedness: Handedness) -> None:
         """Update dominant writing hand immediately and emit `handedness_changed`."""
@@ -320,8 +349,7 @@ class MainWindow(QMainWindow):
                 progress=0.0,
                 committed_sample=None,
             )
-            self._interaction_snapshot = cleared
-            self._camera_view.set_interaction_snapshot(cleared)
+            self._publish_interaction_snapshot(cleared)
         self._show_feedback("Đã xóa chữ đang viết")
 
     def copy_text_to_clipboard(self) -> str:
@@ -365,8 +393,7 @@ class MainWindow(QMainWindow):
             progress=0.0,
             committed_sample=None,
         )
-        self._interaction_snapshot = updated
-        self._camera_view.set_interaction_snapshot(updated)
+        self._publish_interaction_snapshot(updated)
 
     def _show_feedback(self, message: str, duration_ms: int = 2000) -> None:
         self._feedback_message = message
@@ -393,6 +420,8 @@ class MainWindow(QMainWindow):
     def process_tracking_result(self, result: TrackingResult) -> InteractionSnapshot | None:
         """Advance tracking display, virtual dwell buttons, and the interaction mechanism."""
         self._set_tracking_result(result)
+        if isinstance(self._interaction_mechanism, M2GestureMechanism):
+            self._interaction_mechanism.set_aspect_ratio(self._frame_aspect_ratio)
         raw_pose = classify_hand_pose(result.landmarks, aspect_ratio=self._frame_aspect_ratio)
         stable_pose = self._pose_debouncer.update(raw_pose, result.timestamp)
         self._set_hand_pose(stable_pose)
@@ -412,8 +441,7 @@ class MainWindow(QMainWindow):
             timestamp_s=result.timestamp,
             suppress_ink=dwell_state.suppress_ink,
         )
-        self._interaction_snapshot = snapshot
-        self._camera_view.set_interaction_snapshot(snapshot)
+        self._publish_interaction_snapshot(snapshot)
 
         if snapshot.committed_sample is not None:
             self.sample_committed.emit(snapshot.committed_sample)
@@ -498,8 +526,7 @@ class MainWindow(QMainWindow):
     def _reset_interaction_state(self) -> None:
         if self._interaction_mechanism is not None:
             self._interaction_mechanism.reset()
-        self._interaction_snapshot = None
-        self._camera_view.set_interaction_snapshot(None)
+        self._publish_interaction_snapshot(None)
 
     def _on_frame_ready(self, image: QImage, fps: float) -> None:
         self._fps = fps
