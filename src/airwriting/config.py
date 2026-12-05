@@ -145,6 +145,11 @@ def _build_section(section_name: str, cls: type[Any], data: Any) -> Any:
     return cls(**data)
 
 
+def validate_config(config: AppConfig) -> None:
+    """Validate an ``AppConfig`` instance against all domain and range constraints."""
+    _validate_config(config)
+
+
 def _validate_config(config: AppConfig) -> None:
     expected_map = config.characters.expected_strokes_map
     if not expected_map:

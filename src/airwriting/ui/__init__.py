@@ -10,6 +10,13 @@ from airwriting.ui.dwell_buttons import (
     default_dwell_buttons,
 )
 from airwriting.ui.main_window import MainWindow
+from airwriting.ui.threshold_panel import (
+    DemoMechanismId,
+    MechanismGuide,
+    ThresholdPanel,
+    build_tuned_config,
+    get_mechanism_guide,
+)
 from airwriting.ui.visual_feedback import (
     STATE_VISUAL_STYLES,
     STROKE_COLOR_PALETTE,
@@ -26,18 +33,23 @@ __all__ = [
     "CameraViewWidget",
     "CursorShape",
     "CursorVisualStyle",
+    "DemoMechanismId",
     "DwellButtonController",
     "DwellButtonId",
     "DwellButtonRegion",
     "DwellButtonState",
     "MainWindow",
+    "MechanismGuide",
     "OutputTextBuffer",
     "OverlayRenderer",
     "STATE_VISUAL_STYLES",
     "STROKE_COLOR_PALETTE",
+    "ThresholdPanel",
+    "build_tuned_config",
     "default_dwell_buttons",
     "draw_dual_coded_cursor",
     "draw_stroke_polyline",
+    "get_mechanism_guide",
     "get_state_style",
     "stroke_color",
     "stroke_color_rgb",

@@ -51,6 +51,10 @@ class M3SpacebarMechanism:
         """Return the stable identifier for this interaction mechanism."""
         return "M3_spacebar"
 
+    def update_config(self, config: AppConfig) -> None:
+        """Hot-update M3 spacebar configuration without discarding accumulated strokes."""
+        self._config = config
+
     def on_space_pressed(self) -> None:
         """Record a non-repeated Space press and whether it may begin a stroke."""
         if self._space_down:
