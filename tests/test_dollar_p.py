@@ -326,3 +326,45 @@ def test_cpu_latency_under_20ms_for_36_classes_108_templates() -> None:
     avg_ms = elapsed_ms / len(queries)
 
     assert avg_ms < 20.0, f"Expected < 20ms/char on CPU, got {avg_ms:.2f}ms"
+
+
+def test_predict_top_k_pruning_matches_brute_force_exact_results() -> None:
+    base_samples = build_default_36_samples()
+    rng = np.random.default_rng(777)
+    aug_cfg = AugmentConfig(max_rotation_deg=8.0, scale_range=(0.92, 1.08), max_shift_ratio=0.05)
+    templates: list[CharacterSample] = []
+    for sample in base_samples.values():
+        templates.append(sample)
+        templates.append(augment_sample(sample, rng, aug_cfg))
+        templates.append(augment_sample(sample, rng, aug_cfg))
+
+    recognizer = DollarPRecognizer(templates)
+    template_clouds = [
+        (t.label, normalize_cloud(resample_cloud(t.strokes, n=recognizer.num_points)))
+        for t in templates
+    ]
+    queries = [augment_sample(sample, rng, aug_cfg) for sample in list(base_samples.values())[:10]]
+
+    for query in queries:
+        q_cloud = normalize_cloud(resample_cloud(query.strokes, n=recognizer.num_points))
+        brute_by_label: dict[str, float] = {}
+        for label, t_cloud in template_clouds:
+            dist = greedy_cloud_match(q_cloud, t_cloud, epsilon=recognizer.epsilon)
+            prev = brute_by_label.get(label)
+            if prev is None or dist < prev:
+                brute_by_label[label] = dist
+        sorted_brute = sorted(brute_by_label.items(), key=lambda item: (item[1], item[0]))
+
+        for k in (1, 3, 10, 36):
+            expected = [
+                Prediction(
+                    label=lbl,
+                    confidence=max(0.0, min(100.0, 100.0 / (1.0 + d))),
+                )
+                for lbl, d in sorted_brute[:k]
+            ]
+            actual = recognizer.predict_top_k(query, k=k)
+            assert [p.label for p in actual] == [p.label for p in expected]
+            assert [p.confidence for p in actual] == pytest.approx(
+                [p.confidence for p in expected], abs=1e-9
+            )

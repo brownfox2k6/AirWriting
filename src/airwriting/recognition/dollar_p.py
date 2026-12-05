@@ -8,6 +8,7 @@ from typing import Final
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.spatial.distance import cdist
 
 from airwriting.core.trajectory import CharacterSample, Stroke
 from airwriting.recognition.base import Prediction
@@ -147,18 +148,25 @@ def _cloud_distance_one_way(
     dist_matrix: NDArray[np.float64],
     step: int,
     cutoff: float = math.inf,
+    *,
+    weights: tuple[float, ...] | None = None,
+    weight_sum: float | None = None,
 ) -> float:
     n = int(dist_matrix.shape[0])
     sorted_cols: list[list[int]] = np.argsort(dist_matrix, axis=1).tolist()
     dist_rows: list[list[float]] = dist_matrix.tolist()
-    weights = [1.0 - (k / n) for k in range(n)]
-    weight_sum = sum(weights)
+    if weights is None or weight_sum is None:
+        w_list = tuple(1.0 - (k / n) for k in range(n))
+        w_sum = sum(w_list)
+    else:
+        w_list = weights
+        w_sum = weight_sum
 
     best = cutoff
     for start in range(0, n, step):
         matched = [False] * n
         total = 0.0
-        limit = best * weight_sum
+        limit = best * w_sum
         for k in range(n):
             row_idx = (start + k) % n
             row_d = dist_rows[row_idx]
@@ -168,11 +176,11 @@ def _cloud_distance_one_way(
                     matched[col_idx] = True
                     chosen_dist = row_d[col_idx]
                     break
-            total += weights[k] * chosen_dist
+            total += w_list[k] * chosen_dist
             if total >= limit:
                 break
         else:
-            normalized_dist = total / weight_sum
+            normalized_dist = total / w_sum
             if normalized_dist < best:
                 best = normalized_dist
     return best
@@ -182,9 +190,16 @@ def _greedy_match_from_matrix(
     dist_matrix: NDArray[np.float64],
     step: int,
     cutoff: float = math.inf,
+    *,
+    weights: tuple[float, ...] | None = None,
+    weight_sum: float | None = None,
 ) -> float:
-    d_ab = _cloud_distance_one_way(dist_matrix, step, cutoff=cutoff)
-    d_ba = _cloud_distance_one_way(dist_matrix.T, step, cutoff=d_ab)
+    d_ab = _cloud_distance_one_way(
+        dist_matrix, step, cutoff=cutoff, weights=weights, weight_sum=weight_sum
+    )
+    d_ba = _cloud_distance_one_way(
+        dist_matrix.T, step, cutoff=d_ab, weights=weights, weight_sum=weight_sum
+    )
     return float(d_ba)
 
 
@@ -237,6 +252,20 @@ class DollarPRecognizer:
 
         self._template_labels: tuple[str, ...] = tuple(labels)
         self._template_clouds: NDArray[np.float64] = np.stack(clouds, axis=0)
+        self._flat_templates: NDArray[np.float64] = np.ascontiguousarray(
+            self._template_clouds.reshape(-1, 2)
+        )
+        self._weights: tuple[float, ...] = tuple(
+            1.0 - (idx / self._num_points) for idx in range(self._num_points)
+        )
+        self._weight_sum: float = sum(self._weights)
+        starts = range(0, self._num_points, self._step)
+        norm_weights = np.array(self._weights, dtype=np.float64) / self._weight_sum
+        cyclic_weights = np.zeros((self._num_points, len(starts)), dtype=np.float64)
+        for s_idx, start in enumerate(starts):
+            for k_idx in range(self._num_points):
+                cyclic_weights[(start + k_idx) % self._num_points, s_idx] = norm_weights[k_idx]
+        self._cyclic_weights: NDArray[np.float64] = cyclic_weights
 
     @property
     def num_points(self) -> int:
@@ -260,14 +289,57 @@ class DollarPRecognizer:
             raise ValueError("sample.strokes must contain at least one stroke")
 
         query_cloud = normalize_cloud(resample_cloud(sample.strokes, n=self._num_points))
-        diff = query_cloud[None, :, None, :] - self._template_clouds[:, None, :, :]
-        dist_matrices = np.sqrt(np.sum(diff * diff, axis=3))
+        n = self._num_points
+        num_templates = len(self._template_labels)
+        dist_matrices = (
+            cdist(query_cloud, self._flat_templates, metric="euclidean")
+            .reshape(n, num_templates, n)
+            .transpose(1, 0, 2)
+        )
+
+        # Exact cyclic-shift lower bound per direction enables safe branch-and-bound pruning.
+        rm = np.min(dist_matrices, axis=2)
+        cm = np.min(dist_matrices, axis=1)
+        lb_ab = np.min(rm @ self._cyclic_weights, axis=1)
+        lb_ba = np.min(cm @ self._cyclic_weights, axis=1)
+        lower_bounds = np.minimum(lb_ab, lb_ba)
+        ordered_indices: list[int] = np.argsort(lower_bounds).tolist()
+        lb_list: list[float] = lower_bounds.tolist()
+        lb_ab_list: list[float] = lb_ab.tolist()
+        lb_ba_list: list[float] = lb_ba.tolist()
 
         best_by_label: dict[str, float] = {}
-        for idx, label in enumerate(self._template_labels):
+        for idx in ordered_indices:
+            lb = lb_list[idx]
+            if len(best_by_label) >= k:
+                kth_best = sorted(best_by_label.values())[k - 1]
+                if lb > kth_best + _EPSILON_LENGTH:
+                    break
+            else:
+                kth_best = math.inf
+
+            label = self._template_labels[idx]
             prev = best_by_label.get(label, math.inf)
-            distance = _greedy_match_from_matrix(dist_matrices[idx], self._step, cutoff=prev)
-            if distance < prev:
+            if prev == 0.0 or lb > prev + _EPSILON_LENGTH:
+                continue
+
+            cutoff = (
+                prev
+                if (label in best_by_label or len(best_by_label) < k)
+                else min(prev, kth_best + 1e-9)
+            )
+            distance = cutoff
+            mat = dist_matrices[idx]
+            for oriented_mat, dir_lb in ((mat, lb_ab_list[idx]), (mat.T, lb_ba_list[idx])):
+                if dir_lb < distance + _EPSILON_LENGTH:
+                    distance = _cloud_distance_one_way(
+                        oriented_mat,
+                        self._step,
+                        cutoff=distance,
+                        weights=self._weights,
+                        weight_sum=self._weight_sum,
+                    )
+            if distance < cutoff and distance < prev:
                 best_by_label[label] = distance
 
         ranked = sorted(best_by_label.items(), key=lambda item: (item[1], item[0]))[:k]
