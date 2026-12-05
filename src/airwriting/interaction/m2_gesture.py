@@ -48,6 +48,11 @@ class M2GestureMechanism:
             raise ValueError(f"aspect_ratio must be a finite number > 0.0, got {aspect_ratio}")
         self._aspect_ratio = float(aspect_ratio)
 
+    def update_config(self, config: AppConfig) -> None:
+        """Hot-update M2 debounce and commit-hold thresholds without clearing strokes."""
+        self._config = config
+        self._debouncer.set_debounce_s(config.m2_gesture.debounce_s)
+
     def _snapshot(
         self,
         state: InteractionState,

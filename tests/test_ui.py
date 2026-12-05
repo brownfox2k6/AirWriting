@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
@@ -1160,6 +1161,169 @@ def test_main_window_touchless_dwell_buttons_undo_clear_copy_and_suppress_ink(
     assert window.interaction_snapshot is not None
     assert window.interaction_snapshot.completed_strokes == ()
     assert window.interaction_snapshot.active_stroke == ()
+
+    window.close()
+    qt_app.processEvents()
+
+
+def test_main_window_hot_switches_m1_m2_m3_updates_guide_and_resets_canvas(
+    qt_app: QCoreApplication,
+) -> None:
+    from PyQt6.QtTest import QTest
+
+    from airwriting.interaction.m1_dwell import M1DwellMechanism
+    from airwriting.interaction.m2_gesture import M2GestureMechanism
+    from airwriting.interaction.m3_spacebar import M3SpacebarMechanism
+    from airwriting.ui.threshold_panel import DemoMechanismId
+
+    window = MainWindow(load_config(), auto_start=False)
+    window.show()
+    qt_app.processEvents()
+
+    # Default mechanism stays M3 for baseline compatibility
+    assert window.active_mechanism_id is DemoMechanismId.M3
+    assert isinstance(window.interaction_mechanism, M3SpacebarMechanism)
+    assert "Space" in window.instruction_body_label.text()
+
+    # Seed an active ROI hover frame first so Space press is eligible, then record a stroke
+    window._on_tracking_ready(_tracking_result(0.9, (0.3, 0.4)))
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(1.0, (0.3, 0.4)))
+    window._on_tracking_ready(_tracking_result(1.1, (0.5, 0.5)))
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    window._on_tracking_ready(_tracking_result(1.2, (0.5, 0.5)))
+    assert window.interaction_snapshot is not None
+    assert len(window.interaction_snapshot.completed_strokes) == 1
+
+    # Switch to M1 via button click -> clears strokes, swaps mechanism & updates guide
+    seen_mechanisms: list[DemoMechanismId] = []
+    window.mechanism_changed.connect(seen_mechanisms.append)
+
+    window.m1_button.click()
+    assert window.active_mechanism_id is DemoMechanismId.M1
+    assert isinstance(window.interaction_mechanism, M1DwellMechanism)
+    assert window.interaction_snapshot is None
+    assert window.camera_view.interaction_snapshot is None
+    assert "0.45s" in window.instruction_body_label.text()
+
+    # Simulate widescreen frame ready so aspect_ratio propagates into M2 when switched
+    wide_frame = QImage(1280, 720, QImage.Format.Format_RGB888)
+    wide_frame.fill(0)
+    window._on_frame_ready(wide_frame, 30.0)
+
+    # Start an M1 dwell stroke, then hot-switch to M2 -> old dwell/strokes wiped cleanly
+    window._on_tracking_ready(_tracking_result(2.0, (0.3, 0.4)))
+    window._on_tracking_ready(_tracking_result(2.5, (0.3, 0.4)))
+    window._on_tracking_ready(_tracking_result(2.6, (0.6, 0.4)))
+    assert window.interaction_snapshot is not None
+    assert len(window.interaction_snapshot.active_stroke) >= 2
+
+    window.m2_button.click()
+    assert window.active_mechanism_id is DemoMechanismId.M2
+    assert isinstance(window.interaction_mechanism, M2GestureMechanism)
+    assert abs(window.interaction_mechanism.aspect_ratio - (16.0 / 9.0)) < 1e-9
+    assert window.interaction_snapshot is None
+    assert "5 ngón" in window.instruction_body_label.text()
+
+    # Switch back to M3
+    window.m3_button.click()
+    assert window.active_mechanism_id is DemoMechanismId.M3
+    assert isinstance(window.interaction_mechanism, M3SpacebarMechanism)
+    assert seen_mechanisms == [DemoMechanismId.M1, DemoMechanismId.M2, DemoMechanismId.M3]
+
+    window.close()
+    qt_app.processEvents()
+
+
+def test_main_window_threshold_panel_updates_live_saves_and_resets(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    from airwriting.interaction.m1_dwell import M1DwellMechanism
+    from airwriting.ui.threshold_panel import DemoMechanismId
+
+    save_target = tmp_path / "demo_tuned.json"
+    source = RepeatingFrameSource(open_ok=True)
+    detector = ControllableHandDetector()
+
+    window = MainWindow(
+        load_config(),
+        frame_source_factory=lambda: source,
+        hand_detector_factory=lambda: detector,
+        config_save_path=save_target,
+        auto_start=True,
+    )
+    window.show()
+    qt_app.processEvents()
+
+    assert window._tracker is not None
+
+    # Collapsible toggle starts hidden, expands and collapses cleanly
+    assert window.settings_toggle_button.isChecked() is False
+    assert window.threshold_panel.isVisible() is False
+    window.settings_toggle_button.click()
+    qt_app.processEvents()
+    assert window.threshold_panel.isVisible() is True
+
+    # Tune thresholds live while M1 is active -> updates config, mechanism, and One Euro filter
+    window.select_mechanism(DemoMechanismId.M1)
+    tuned_events = []
+    window.config_changed.connect(tuned_events.append)
+
+    panel = window.threshold_panel
+    panel.dwell_start_spin.setValue(0.30)
+    panel.m1_timeout_spin.setValue(0.80)
+    panel.m2_debounce_spin.setValue(0.18)
+    panel.one_euro_enabled_check.setChecked(False)
+    panel.one_euro_min_cutoff_spin.setValue(2.00)
+    panel.one_euro_beta_spin.setValue(0.25)
+
+    assert len(tuned_events) == 6
+    assert abs(window.config.m1_dwell.dwell_start_s - 0.30) < 1e-9
+    assert abs(window.config.m1_dwell.commit_timeout_s - 0.80) < 1e-9
+    assert abs(window.config.m2_gesture.debounce_s - 0.18) < 1e-9
+    assert window.config.one_euro.enabled is False
+    assert abs(window.config.one_euro.min_cutoff - 2.00) < 1e-9
+    assert abs(window.config.one_euro.beta - 0.25) < 1e-9
+
+    assert isinstance(window.interaction_mechanism, M1DwellMechanism)
+    assert abs(window.interaction_mechanism.dwell_config.dwell_start_s - 0.30) < 1e-9
+    assert abs(window.interaction_mechanism.dwell_config.commit_timeout_s - 0.80) < 1e-9
+
+    # Switch button -> M2 inherits the live tuned debounce config (0.18s)
+    window.select_mechanism(DemoMechanismId.M2)
+    assert abs(window._pose_debouncer.debounce_s - 0.18) < 1e-9
+    assert window._tracker._filter.config.enabled is False
+
+    # Save button persists tuned config to isolated save_target cleanly
+    panel.save_button.click()
+    assert save_target.is_file()
+    reloaded = load_config(path=save_target)
+    assert reloaded == window.config
+
+    # Reset button restores defaults across config, active mechanism, tracker, & spinboxes
+    defaults = load_config()
+    panel.reset_button.click()
+    assert window.config == defaults
+    assert abs(panel.dwell_start_spin.value() - defaults.m1_dwell.dwell_start_s) < 1e-9
+    assert abs(panel.m2_debounce_spin.value() - defaults.m2_gesture.debounce_s) < 1e-9
+    assert panel.one_euro_enabled_check.isChecked() is defaults.one_euro.enabled
+    assert window._tracker._filter.config == defaults.one_euro
+
+    # Verify M1 guide updates live with tuned numbers and spinbox Enter does not hijack M3
+    window.select_mechanism(DemoMechanismId.M1)
+    panel.dwell_start_spin.setValue(0.32)
+    assert "0.32s" in window.instruction_body_label.text()
+
+    window.select_mechanism(DemoMechanismId.M3)
+    window._on_tracking_ready(_tracking_result(5.0, (0.3, 0.4)))
+    spin_edit = panel.dwell_start_spin.lineEdit()
+    assert spin_edit is not None
+    spin_edit.setFocus()
+    qt_app.processEvents()
+    QTest.keyPress(spin_edit, Qt.Key.Key_Return)
+    assert window._interaction_mechanism is not None
+    assert window.interaction_snapshot is not None
 
     window.close()
     qt_app.processEvents()

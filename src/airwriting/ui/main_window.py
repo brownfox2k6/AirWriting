@@ -1,14 +1,17 @@
-"""Main PyQt6 application window with mirrored webcam, Active ROI, dwell controls, & output bar."""
+"""Main PyQt6 application window with Demo Mode switcher, live threshold tuning, and controls."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
-from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCloseEvent, QImage, QKeyEvent, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QButtonGroup,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -18,10 +21,11 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from airwriting.config import AppConfig
+from airwriting.config import AppConfig, load_config, save_config, validate_config
 from airwriting.core.camera import CameraWorker, FrameSource, Handedness, OpenCVFrameSource
 from airwriting.core.tracking import HandDetector, HandTracker, TrackingResult, TrackingState
 from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
+from airwriting.interaction.m1_dwell import M1DwellMechanism
 from airwriting.interaction.m2_gesture import M2GestureMechanism
 from airwriting.interaction.m3_spacebar import M3SpacebarMechanism
 from airwriting.interaction.state_machine import (
@@ -37,15 +41,20 @@ from airwriting.ui.dwell_buttons import (
     OutputTextBuffer,
 )
 from airwriting.ui.earcons import EarconPlayer
+from airwriting.ui.threshold_panel import DemoMechanismId, ThresholdPanel, get_mechanism_guide
+
+DEFAULT_DEMO_CONFIG_PATH = Path.home() / ".config" / "airwriting" / "demo_config.json"
 
 
 class MainWindow(QMainWindow):
-    """Primary AirWriting PyQt6 window hosting webcam viewport, dwell controls, and output bar."""
+    """Primary AirWriting PyQt6 window hosting webcam viewport, switcher, & Demo controls."""
 
     handedness_changed = pyqtSignal(object, arguments=["handedness"])
     text_changed = pyqtSignal(str, arguments=["text"])
     dwell_action_triggered = pyqtSignal(str, arguments=["button_id"])
     sample_committed = pyqtSignal(object, arguments=["sample"])
+    mechanism_changed = pyqtSignal(object, arguments=["mechanism_id"])
+    config_changed = pyqtSignal(object, arguments=["config"])
 
     def __init__(
         self,
@@ -56,12 +65,16 @@ class MainWindow(QMainWindow):
         interaction_mechanism: InteractionMechanism | None = None,
         dwell_button_controller: DwellButtonController | None = None,
         earcon_player: EarconPlayer | None = None,
+        config_save_path: Path | str | None = None,
         camera_index: int = 0,
         auto_start: bool = True,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._config = config
+        self._config_save_path = (
+            Path(config_save_path) if config_save_path is not None else DEFAULT_DEMO_CONFIG_PATH
+        )
         self._camera_index = camera_index
         self._frame_source_factory: Callable[[], FrameSource] = (
             frame_source_factory
@@ -74,6 +87,7 @@ class MainWindow(QMainWindow):
             if interaction_mechanism is not None
             else M3SpacebarMechanism(config)
         )
+        self._active_mechanism_id = self._infer_mechanism_id(self._interaction_mechanism)
         self._interaction_snapshot: InteractionSnapshot | None = None
         self._last_interaction_state: InteractionState | None = None
         self._earcon_player = earcon_player if earcon_player is not None else EarconPlayer()
@@ -93,8 +107,8 @@ class MainWindow(QMainWindow):
         self._tracker: HandTracker | None = None
         self._worker: CameraWorker | None = None
 
-        self.setWindowTitle("AirWriting — Webcam, Active ROI & Tay thuận")
-        self.resize(960, 720)
+        self.setWindowTitle("AirWriting — Demo Mode (Trạm tra cứu & Cơ chế M1/M2/M3)")
+        self.resize(1120, 740)
 
         self._camera_view = CameraViewWidget(config.roi, parent=self)
         self._camera_view.set_dwell_button_state(
@@ -160,6 +174,40 @@ class MainWindow(QMainWindow):
         self._feedback_timer.setSingleShot(True)
         self._feedback_timer.timeout.connect(self._clear_feedback)
 
+        # Hot-swappable M1/M2/M3 mechanism controls, dynamic guide & collapsible threshold tuner
+        self.m1_button = QPushButton("M1 Dwell", parent=self)
+        self.m2_button = QPushButton("M2 Cử chỉ", parent=self)
+        self.m3_button = QPushButton("M3 Space", parent=self)
+        self._mechanism_buttons: dict[DemoMechanismId, QPushButton] = {
+            DemoMechanismId.M1: self.m1_button,
+            DemoMechanismId.M2: self.m2_button,
+            DemoMechanismId.M3: self.m3_button,
+        }
+        self._mechanism_group = QButtonGroup(self)
+        self._mechanism_group.setExclusive(True)
+        for mech_id, button in self._mechanism_buttons.items():
+            button.setCheckable(True)
+            button.setChecked(mech_id is self._active_mechanism_id)
+            self._mechanism_group.addButton(button)
+            button.clicked.connect(lambda _checked=False, mid=mech_id: self.select_mechanism(mid))
+
+        self.instruction_body_label = QLabel(
+            get_mechanism_guide(self._active_mechanism_id, config=config).formatted_summary(),
+            parent=self,
+        )
+        self.instruction_body_label.setWordWrap(True)
+
+        self.settings_toggle_button = QPushButton("Tinh chỉnh ngưỡng ▸", parent=self)
+        self.settings_toggle_button.setCheckable(True)
+        self.settings_toggle_button.setChecked(False)
+        self.settings_toggle_button.toggled.connect(self._set_threshold_panel_visible)
+
+        self.threshold_panel = ThresholdPanel(config, parent=self)
+        self.threshold_panel.setVisible(False)
+        self.threshold_panel.config_changed.connect(self.apply_config)
+        self.threshold_panel.save_requested.connect(self.save_current_config)
+        self.threshold_panel.reset_requested.connect(self.reset_default_config)
+
         self._setup_shortcuts()
         self._build_layout()
         for child in self.findChildren(QWidget):
@@ -167,6 +215,23 @@ class MainWindow(QMainWindow):
 
         if auto_start:
             self.start_camera()
+
+    @staticmethod
+    def _infer_mechanism_id(mechanism: InteractionMechanism | None) -> DemoMechanismId:
+        if mechanism is None:
+            return DemoMechanismId.M3
+        name = mechanism.name.upper()
+        if name.startswith("M1"):
+            return DemoMechanismId.M1
+        if name.startswith("M2"):
+            return DemoMechanismId.M2
+        return DemoMechanismId.M3
+
+    def _set_threshold_panel_visible(self, visible: bool) -> None:
+        self.threshold_panel.setVisible(visible)
+        self.settings_toggle_button.setText(
+            "Tinh chỉnh ngưỡng ▾" if visible else "Tinh chỉnh ngưỡng ▸"
+        )
 
     def _setup_shortcuts(self) -> None:
         self._undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
@@ -210,9 +275,39 @@ class MainWindow(QMainWindow):
         output_bar.addWidget(self.copy_button)
         output_bar.addWidget(self._feedback_label)
 
+        sidebar = QWidget(self)
+        sidebar.setMinimumWidth(290)
+        sidebar.setMaximumWidth(350)
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(0, 0, 0, 0)
+        sidebar_layout.setSpacing(10)
+
+        switcher_group = QGroupBox("Cơ chế tương tác (Demo Mode)", parent=sidebar)
+        switcher_row = QHBoxLayout(switcher_group)
+        switcher_row.setSpacing(6)
+        switcher_row.addWidget(self.m1_button)
+        switcher_row.addWidget(self.m2_button)
+        switcher_row.addWidget(self.m3_button)
+
+        guide_group = QGroupBox("Hướng dẫn thao tác nhanh", parent=sidebar)
+        guide_layout = QVBoxLayout(guide_group)
+        guide_layout.addWidget(self.instruction_body_label)
+
+        sidebar_layout.addWidget(switcher_group)
+        sidebar_layout.addWidget(guide_group)
+        sidebar_layout.addWidget(self.settings_toggle_button)
+        sidebar_layout.addWidget(self.threshold_panel)
+        sidebar_layout.addStretch(1)
+        self._sidebar_layout = sidebar_layout
+
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        body.addWidget(self._camera_view, stretch=1)
+        body.addWidget(sidebar)
+
         root_layout.addLayout(controls)
         root_layout.addLayout(output_bar)
-        root_layout.addWidget(self._camera_view, stretch=1)
+        root_layout.addLayout(body, stretch=1)
         self.setCentralWidget(central)
 
     @property
@@ -265,9 +360,82 @@ class MainWindow(QMainWindow):
     def dwell_button_controller(self) -> DwellButtonController:
         return self._dwell_buttons
 
+    @property
+    def active_mechanism_id(self) -> DemoMechanismId:
+        return self._active_mechanism_id
+
+    @property
+    def config(self) -> AppConfig:
+        return self._config
+
+    def _create_mechanism(self, mechanism_id: DemoMechanismId) -> InteractionMechanism:
+        if mechanism_id is DemoMechanismId.M1:
+            return M1DwellMechanism(self._config)
+        if mechanism_id is DemoMechanismId.M2:
+            return M2GestureMechanism(self._config, aspect_ratio=self._frame_aspect_ratio)
+        return M3SpacebarMechanism(self._config)
+
+    def select_mechanism(self, mechanism_id: DemoMechanismId) -> InteractionMechanism:
+        """Hot-swap between M1, M2, and M3 cleanly, resetting strokes & updating the guide."""
+        if self._interaction_mechanism is not None:
+            self._interaction_mechanism.reset()
+        self._dwell_buttons.reset()
+        self._camera_view.set_dwell_button_state(
+            DwellButtonState(regions=self._dwell_buttons.regions)
+        )
+        self._reset_hand_pose()
+
+        new_mechanism = self._create_mechanism(mechanism_id)
+        self.set_interaction_mechanism(new_mechanism)
+        self.mechanism_changed.emit(mechanism_id)
+        return new_mechanism
+
+    def apply_config(self, config: AppConfig) -> None:
+        """Validate & apply ``AppConfig`` immediately to tracker, debouncer, & mechanism."""
+        validate_config(config)
+        self._config = config
+        self._pose_debouncer.set_debounce_s(config.m2_gesture.debounce_s)
+        if self._tracker is not None:
+            self._tracker.set_one_euro_config(config.one_euro)
+        if isinstance(
+            self._interaction_mechanism,
+            (M1DwellMechanism, M2GestureMechanism, M3SpacebarMechanism),
+        ):
+            self._interaction_mechanism.update_config(config)
+        self.threshold_panel.set_config(config)
+        self.instruction_body_label.setText(
+            get_mechanism_guide(self._active_mechanism_id, config=config).formatted_summary()
+        )
+        self.config_changed.emit(config)
+
+    def save_current_config(self, path: Path | str | None = None) -> Path:
+        """Persist current tuned parameters to ``path`` (or ``config_save_path``)."""
+        destination = Path(path) if path is not None else self._config_save_path
+        save_config(self._config, destination)
+        self._show_feedback(f"Đã lưu cấu hình: {destination.name}")
+        return destination
+
+    def reset_default_config(self) -> AppConfig:
+        """Restore all live thresholds and panel inputs back to default configuration."""
+        defaults = load_config()
+        self.apply_config(defaults)
+        self._show_feedback("Đã khôi phục mặc định")
+        return defaults
+
     def set_interaction_mechanism(self, mechanism: InteractionMechanism | None) -> None:
         """Attach or swap the active InteractionMechanism seam."""
         self._interaction_mechanism = mechanism
+        if mechanism is not None:
+            self._active_mechanism_id = self._infer_mechanism_id(mechanism)
+            for mid, button in self._mechanism_buttons.items():
+                blocker = QSignalBlocker(button)
+                button.setChecked(mid is self._active_mechanism_id)
+                del blocker
+            self.instruction_body_label.setText(
+                get_mechanism_guide(
+                    self._active_mechanism_id, config=self._config
+                ).formatted_summary()
+            )
         self._publish_interaction_snapshot(None)
 
     def _update_audio_toggle_label(self, enabled: bool) -> None:
@@ -583,9 +751,11 @@ class MainWindow(QMainWindow):
         super().keyReleaseEvent(event)
 
     def eventFilter(self, watched: QObject, event: QEvent | None) -> bool:
-        if event is None:
+        if event is None or isinstance(watched, (QAbstractSpinBox, QLineEdit)):
             return False
-        if isinstance(event, QKeyEvent):
+        if isinstance(event, QKeyEvent) and isinstance(
+            self._interaction_mechanism, M3SpacebarMechanism
+        ):
             if event.isAutoRepeat():
                 event.accept()
                 return True
