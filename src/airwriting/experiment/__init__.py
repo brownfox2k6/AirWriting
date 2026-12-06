@@ -1,4 +1,4 @@
-"""Experiment runner, automatic anomaly detection, questionnaires, and telemetry CSV utilities."""
+"""Experiment scheduling, anomaly detection, questionnaires, and telemetry CSV utilities."""
 
 from airwriting.experiment.questionnaires import (
     BLOCK_QUESTIONNAIRE_COLUMNS,
@@ -16,6 +16,13 @@ from airwriting.experiment.questionnaires import (
     read_session_summaries,
     validate_mechanism_ranking,
 )
+from airwriting.experiment.schedule import (
+    BALANCED_PERMUTATIONS,
+    CodeBlock,
+    MechanismBlockSchedule,
+    ParticipantSchedule,
+    generate_participant_schedule,
+)
 from airwriting.experiment.telemetry import (
     TELEMETRY_CSV_COLUMNS,
     AnomalyDetectionConfig,
@@ -31,9 +38,13 @@ from airwriting.experiment.telemetry import (
 
 __all__ = [
     "AnomalyDetectionConfig",
+    "BALANCED_PERMUTATIONS",
     "BLOCK_QUESTIONNAIRE_COLUMNS",
     "BlockQuestionnaireResponse",
+    "CodeBlock",
+    "MechanismBlockSchedule",
     "NASA_TLX_SUBSCALES",
+    "ParticipantSchedule",
     "SESSION_SUMMARY_COLUMNS",
     "SessionSummaryResponse",
     "TELEMETRY_CSV_COLUMNS",
@@ -46,6 +57,7 @@ __all__ = [
     "compute_delta_borg",
     "compute_nasa_tlx_total",
     "compute_sus_score",
+    "generate_participant_schedule",
     "is_false_end_break",
     "is_false_start_stroke",
     "is_premature_commit_false_end",
