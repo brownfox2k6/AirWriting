@@ -14,6 +14,19 @@ from airwriting.ui.dwell_buttons import (
     Top3DwellState,
     default_dwell_buttons,
 )
+from airwriting.ui.lab_lookup import (
+    DEFAULT_LAB_CATALOG_PATH,
+    LAB_AUTOCOMPLETE_SLOTS,
+    LAB_DWELL_X_MAX,
+    LAB_DWELL_X_MIN,
+    LAB_DWELL_ZONE_X_MIN,
+    LAB_NEW_LOOKUP_BUTTON_ID,
+    LabCatalog,
+    LabLookupDwellController,
+    LabLookupDwellState,
+    LabLookupPanel,
+    LabSampleRecord,
+)
 from airwriting.ui.main_window import AppMode, MainWindow
 from airwriting.ui.prediction_panel import PredictionPanel
 from airwriting.ui.threshold_panel import (
@@ -41,12 +54,23 @@ __all__ = [
     "CameraViewWidget",
     "CursorShape",
     "CursorVisualStyle",
+    "DEFAULT_LAB_CATALOG_PATH",
     "DataCollectorWidget",
     "DemoMechanismId",
     "DwellButtonController",
     "DwellButtonId",
     "DwellButtonRegion",
     "DwellButtonState",
+    "LAB_AUTOCOMPLETE_SLOTS",
+    "LAB_DWELL_X_MAX",
+    "LAB_DWELL_X_MIN",
+    "LAB_DWELL_ZONE_X_MIN",
+    "LAB_NEW_LOOKUP_BUTTON_ID",
+    "LabCatalog",
+    "LabLookupDwellController",
+    "LabLookupDwellState",
+    "LabLookupPanel",
+    "LabSampleRecord",
     "MainWindow",
     "MechanismGuide",
     "OutputTextBuffer",

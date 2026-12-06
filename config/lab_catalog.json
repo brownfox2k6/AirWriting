@@ -1,0 +1,130 @@
+{
+  "samples": [
+    {
+      "code": "0B7M",
+      "name": "Dung dịch đệm pH 7.00",
+      "category": "Chất chuẩn",
+      "location": "Kệ hiệu chuẩn B1 - Tầng 2",
+      "safety_note": "Đậy kín nắp sau khi dùng; bảo quản ở 15-25°C, tránh ánh nắng trực tiếp."
+    },
+    {
+      "code": "0E4F",
+      "name": "Ống nghiệm borosilicate 20 mL",
+      "category": "Dụng cụ thủy tinh",
+      "location": "Tủ dụng cụ G1 - Kệ 4",
+      "safety_note": "Kiểm tra nứt vỡ trước khi gia nhiệt; đeo găng tay chịu nhiệt khi lấy mẫu nóng."
+    },
+    {
+      "code": "A3K8",
+      "name": "Ethanol tinh khiết 96%",
+      "category": "Dung môi hữu cơ",
+      "location": "Tủ chống cháy F1 - Kệ 2",
+      "safety_note": "Dễ cháy (GHS02) — tránh xa tia lửa và nguồn nhiệt; thao tác trong khu vực thông thoáng."
+    },
+    {
+      "code": "A3M4",
+      "name": "Acetone PA 99.5%",
+      "category": "Dung môi hữu cơ",
+      "location": "Tủ chống cháy F1 - Kệ 1",
+      "safety_note": "Hơi dễ bắt lửa và gây kích ứng mắt; luôn đeo kính bảo hộ và găng tay nitrile."
+    },
+    {
+      "code": "A7R1",
+      "name": "Dung dịch Amoniac 25%",
+      "category": "Hóa chất kiềm",
+      "location": "Tủ hút khí độc H2 - Kệ 1",
+      "safety_note": "Ăn mòn và bay hơi mùi hắc — bắt buộc thao tác hoàn toàn trong tủ hút khí độc."
+    },
+    {
+      "code": "C2D8",
+      "name": "Canxi Clorua hạt hút ẩm",
+      "category": "Hóa chất khô",
+      "location": "Tủ hóa chất khô D1 - Kệ 1",
+      "safety_note": "Gây kích ứng mắt; tránh hít bụi mịn và đóng kín hộp chống ẩm ngay sau khi cân."
+    },
+    {
+      "code": "C5K9",
+      "name": "Điện cực đo pH thân thủy tinh",
+      "category": "Thiết bị đo",
+      "location": "Tủ thiết bị E2 - Ngăn 1",
+      "safety_note": "Đầu cảm biến dễ vỡ — luôn ngâm đầu điện cực trong dung dịch KCl 3M sau khi rửa."
+    },
+    {
+      "code": "C5T2",
+      "name": "Axit Citric khan PA",
+      "category": "Hóa chất chuẩn",
+      "location": "Tủ hóa chất khô D1 - Kệ 3",
+      "safety_note": "Tránh tiếp xúc trực tiếp với mắt; rửa sạch bằng nước nhiều phút nếu bắn vào da."
+    },
+    {
+      "code": "E9X4",
+      "name": "Cân phân tích độ chia 0.1 mg",
+      "category": "Thiết bị đo",
+      "location": "Bàn chống rung B3 - Vị trí 1",
+      "safety_note": "Đóng lồng chắn gió khi đọc số; không đặt hóa chất trực tiếp lên đĩa cân không có giấy cân."
+    },
+    {
+      "code": "H1P6",
+      "name": "Hydro Peroxit 30% (H2O2)",
+      "category": "Chất oxy hóa",
+      "location": "Tủ mát hóa chất M1 - Kệ 1 (4°C)",
+      "safety_note": "Chất oxy hóa mạnh, gây bỏng da — đeo kính che mặt, găng dày và tránh trộn chất hữu cơ."
+    },
+    {
+      "code": "K6U2",
+      "name": "Dung dịch KCl 3M bảo quản điện cực",
+      "category": "Chất chuẩn",
+      "location": "Kệ hiệu chuẩn B1 - Tầng 1",
+      "safety_note": "Không dùng uống hoặc trộn axit mạnh; lau sạch muối kết tinh ở cổ chai sau khi rót."
+    },
+    {
+      "code": "L8V3",
+      "name": "Kính bảo hộ chống văng hóa chất",
+      "category": "Bảo hộ PPE",
+      "location": "Tủ PPE P1 - Ngăn 2",
+      "safety_note": "Lau sạch tròng bằng khăn mềm chuyên dụng; thay mới ngay nếu trầy xước hoặc nứt gọng."
+    },
+    {
+      "code": "M3G7",
+      "name": "Máy khuấy từ gia nhiệt 300°C",
+      "category": "Thiết bị xử lý",
+      "location": "Tủ thiết bị E1 - Kệ 2",
+      "safety_note": "Bề mặt mâm gia nhiệt còn nóng sau khi tắt — kiểm tra đèn cảnh báo nhiệt trước khi di chuyển."
+    },
+    {
+      "code": "P4R0",
+      "name": "Micropipet định mức 100-1000 uL",
+      "category": "Dụng cụ đo thể tích",
+      "location": "Giá treo dụng cụ G2 - Hàng 1",
+      "safety_note": "Không xoay quá dải đo quy định và luôn dựng thẳng đứng khi còn đầu côn chứa dung dịch."
+    },
+    {
+      "code": "S1J5",
+      "name": "Natri Clorua PA 99.5%",
+      "category": "Muối vô cơ",
+      "location": "Tủ hóa chất khô D2 - Kệ 1",
+      "safety_note": "An toàn cấp cơ bản — tránh để ẩm vón cục, dùng thìa sạch riêng để tránh nhiễm chéo."
+    },
+    {
+      "code": "T8Y6",
+      "name": "Nhiệt kế hồng ngoại không tiếp xúc",
+      "category": "Thiết bị đo",
+      "location": "Tủ thiết bị E2 - Ngăn 3",
+      "safety_note": "Không chiếu tia laser định vị vào mắt người; giữ khoảng cách đo theo tỷ lệ 12:1."
+    },
+    {
+      "code": "W2N5",
+      "name": "Nước cất 2 lần khử ion",
+      "category": "Dung môi nền",
+      "location": "Kệ dung môi S1 - Tầng 1",
+      "safety_note": "Kiểm tra độ dẫn điện (< 2 uS/cm) trước phép đo nhạy; tránh mở nắp bình lâu ngoài không khí."
+    },
+    {
+      "code": "Z4Q9",
+      "name": "Kẽm Sunfat heptahydrat (ZnSO4.7H2O)",
+      "category": "Muối vô cơ",
+      "location": "Tủ hóa chất khô D2 - Kệ 2",
+      "safety_note": "Độc với sinh vật thủy sinh — thu gom dung dịch thải vào can thải kim loại nặng, không đổ xuống cống."
+    }
+  ]
+}

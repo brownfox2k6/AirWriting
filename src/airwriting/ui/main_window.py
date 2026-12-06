@@ -51,6 +51,12 @@ from airwriting.ui.dwell_buttons import (
     Top3DwellController,
 )
 from airwriting.ui.earcons import EarconPlayer
+from airwriting.ui.lab_lookup import (
+    LabCatalog,
+    LabLookupDwellController,
+    LabLookupPanel,
+    LabSampleRecord,
+)
 from airwriting.ui.prediction_panel import PredictionPanel
 from airwriting.ui.threshold_panel import DemoMechanismId, ThresholdPanel, get_mechanism_guide
 from airwriting.ui.xai_panel import XAIExplainPanel
@@ -76,6 +82,7 @@ class MainWindow(QMainWindow):
     config_changed = pyqtSignal(object, arguments=["config"])
     app_mode_changed = pyqtSignal(object, arguments=["mode"])
     predictions_ready = pyqtSignal(list, arguments=["predictions"])
+    lab_sample_found = pyqtSignal(object, arguments=["record"])
 
     def __init__(
         self,
@@ -86,6 +93,8 @@ class MainWindow(QMainWindow):
         interaction_mechanism: InteractionMechanism | None = None,
         dwell_button_controller: DwellButtonController | None = None,
         top3_dwell_controller: Top3DwellController | None = None,
+        lab_catalog: LabCatalog | None = None,
+        lab_dwell_controller: LabLookupDwellController | None = None,
         recognizer: Recognizer | None = None,
         recognizer_factory: Callable[[AppConfig], Recognizer] | None = None,
         earcon_player: EarconPlayer | None = None,
@@ -130,6 +139,12 @@ class MainWindow(QMainWindow):
         self._top3_dwell: Top3DwellController = (
             top3_dwell_controller if top3_dwell_controller is not None else Top3DwellController()
         )
+        self._lab_catalog: LabCatalog = (
+            lab_catalog if lab_catalog is not None else LabCatalog.from_json()
+        )
+        self._lab_dwell: LabLookupDwellController = (
+            lab_dwell_controller if lab_dwell_controller is not None else LabLookupDwellController()
+        )
         self._custom_recognizer_injected: bool = recognizer is not None
         self._recognizer: Recognizer | None = recognizer
         self._recognizer_factory: Callable[[AppConfig], Recognizer] = (
@@ -157,6 +172,8 @@ class MainWindow(QMainWindow):
         )
         self._camera_view.dwell_button_clicked.connect(self._handle_dwell_action)
         self._camera_view.top3_candidate_clicked.connect(self.select_prediction_rank)
+        self._camera_view.lab_suggestion_clicked.connect(self.select_lab_suggestion)
+        self._camera_view.lab_new_lookup_clicked.connect(self.start_new_lab_lookup)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._tracking_state_label = QLabel(TrackingState.OUT_OF_RANGE.display_label, parent=self)
         self._pose_label = QLabel(f"Dáng tay: {HandPose.UNKNOWN.display_label}", parent=self)
@@ -243,6 +260,10 @@ class MainWindow(QMainWindow):
         self.settings_toggle_button.setCheckable(True)
         self.settings_toggle_button.setChecked(False)
         self.settings_toggle_button.toggled.connect(self._set_threshold_panel_visible)
+
+        self.lab_lookup_panel = LabLookupPanel(self._lab_catalog, parent=self)
+        self.lab_lookup_panel.suggestion_selected.connect(self.select_lab_suggestion)
+        self.lab_lookup_panel.new_lookup_requested.connect(self.start_new_lab_lookup)
 
         self.prediction_panel = PredictionPanel(
             confidence_threshold=config.recognition.confidence_threshold,
@@ -380,6 +401,7 @@ class MainWindow(QMainWindow):
         guide_group = QGroupBox("Hướng dẫn thao tác nhanh", parent=self._demo_panel)
         guide_layout = QVBoxLayout(guide_group)
         guide_layout.addWidget(self.instruction_body_label)
+        demo_layout.addWidget(self.lab_lookup_panel)
         demo_layout.addWidget(self.prediction_panel)
         demo_layout.addWidget(self.xai_panel)
         demo_layout.addWidget(guide_group)
@@ -493,6 +515,88 @@ class MainWindow(QMainWindow):
     def top3_dwell_controller(self) -> Top3DwellController:
         return self._top3_dwell
 
+    @property
+    def lab_catalog(self) -> LabCatalog:
+        return self._lab_catalog
+
+    @property
+    def lab_dwell_controller(self) -> LabLookupDwellController:
+        return self._lab_dwell
+
+    def _sync_lab_lookup(
+        self,
+        text: str,
+        *,
+        emit_found: bool = True,
+        preserve_dwell_guard: bool = False,
+    ) -> None:
+        matched = self.lab_lookup_panel.set_query(text)
+        if self._app_mode is not AppMode.DEMO:
+            self._lab_dwell.clear()
+            self._camera_view.set_lab_dwell_state(None)
+            return
+
+        if self.lab_lookup_panel.suggestions:
+            lab_idle = self._lab_dwell.set_suggestions(self.lab_lookup_panel.suggestions)
+            self._camera_view.set_lab_dwell_state(lab_idle)
+        elif len(text.strip()) >= 4:
+            lab_idle = self._lab_dwell.set_new_lookup_only()
+            self._camera_view.set_lab_dwell_state(lab_idle)
+        else:
+            self._lab_dwell.clear(preserve_post_trigger_guard=preserve_dwell_guard)
+            self._camera_view.set_lab_dwell_state(None)
+
+        if emit_found and matched is not None:
+            self.lab_sample_found.emit(matched)
+
+    def _clear_canvas_strokes(self) -> None:
+        if self._interaction_mechanism is None:
+            return
+        self._interaction_mechanism.clear()
+        if self._interaction_snapshot is not None:
+            cleared = InteractionSnapshot(
+                state=InteractionState.HOVER
+                if self._interaction_snapshot.cursor_roi is not None
+                else InteractionState.OUT_OF_RANGE,
+                mechanism_name=self._interaction_mechanism.name,
+                completed_strokes=(),
+                active_stroke=(),
+                cursor_roi=self._interaction_snapshot.cursor_roi,
+                progress=0.0,
+                committed_sample=None,
+            )
+            self._publish_interaction_snapshot(cleared)
+
+    def select_lab_suggestion(self, code: str) -> LabSampleRecord | None:
+        """Auto-fill a 4-char lab sample code from Autocomplete and open its result card."""
+        if self._app_mode is not AppMode.DEMO:
+            return None
+        record = self._lab_catalog.lookup_exact(code)
+        if record is None:
+            return None
+        self._invalidate_last_replacement()
+        self._clear_canvas_strokes()
+        self._text_buffer.clear()
+        self._text_buffer.append(record.code)
+        self._sync_output_text()
+        self._show_feedback(f"Đã chọn mã mẫu: {record.code}")
+        return record
+
+    def start_new_lab_lookup(self, *, preserve_dwell_guard: bool = False) -> None:
+        """Clear the active lab lookup code and canvas strokes so a new code can be entered."""
+        if self._app_mode is not AppMode.DEMO:
+            return
+        self._invalidate_last_replacement()
+        if not self._text_buffer.is_empty:
+            self._text_buffer.clear()
+            self.output_text_display.setText("")
+            self._sync_lab_lookup("", emit_found=False, preserve_dwell_guard=preserve_dwell_guard)
+            self.text_changed.emit("")
+        else:
+            self._sync_lab_lookup("", emit_found=False, preserve_dwell_guard=preserve_dwell_guard)
+        self._clear_canvas_strokes()
+        self._show_feedback("Sẵn sàng tra mã mới")
+
     def set_recognizer(self, recognizer: Recognizer | None) -> None:
         """Attach or replace the character Recognizer seam."""
         self._recognizer = recognizer
@@ -584,6 +688,12 @@ class MainWindow(QMainWindow):
         self._reset_interaction_state()
         self._dwell_buttons.reset()
         self._invalidate_last_replacement()
+        self.lab_lookup_panel.set_dwell_progress(None, 0.0)
+        if mode is AppMode.DEMO:
+            self._sync_lab_lookup(self.output_text, emit_found=False)
+        else:
+            self._lab_dwell.clear()
+            self._camera_view.set_lab_dwell_state(None)
         self._camera_view.set_dwell_button_state(
             DwellButtonState(regions=self._dwell_buttons.regions)
         )
@@ -611,6 +721,7 @@ class MainWindow(QMainWindow):
             self._interaction_mechanism.reset()
         self._dwell_buttons.reset()
         self._invalidate_last_replacement()
+        self._sync_lab_lookup(self.output_text, emit_found=False)
         self._camera_view.set_dwell_button_state(
             DwellButtonState(regions=self._dwell_buttons.regions)
         )
@@ -751,20 +862,7 @@ class MainWindow(QMainWindow):
         """Clear all active and completed strokes currently drawn on the canvas."""
         if self._interaction_mechanism is None:
             return
-        self._interaction_mechanism.clear()
-        if self._interaction_snapshot is not None:
-            cleared = InteractionSnapshot(
-                state=InteractionState.HOVER
-                if self._interaction_snapshot.cursor_roi is not None
-                else InteractionState.OUT_OF_RANGE,
-                mechanism_name=self._interaction_mechanism.name,
-                completed_strokes=(),
-                active_stroke=(),
-                cursor_roi=self._interaction_snapshot.cursor_roi,
-                progress=0.0,
-                committed_sample=None,
-            )
-            self._publish_interaction_snapshot(cleared)
+        self._clear_canvas_strokes()
         self._show_feedback("Đã xóa chữ đang viết")
 
     def copy_text_to_clipboard(self) -> str:
@@ -782,6 +880,7 @@ class MainWindow(QMainWindow):
     def _sync_output_text(self) -> None:
         text = self._text_buffer.text
         self.output_text_display.setText(text)
+        self._sync_lab_lookup(text)
         self.text_changed.emit(text)
 
     def _refresh_snapshot_after_undo(self) -> None:
@@ -866,13 +965,31 @@ class MainWindow(QMainWindow):
             if top3_state.triggered_index is not None:
                 self.select_prediction_rank(top3_state.triggered_index)
 
+        lab_suppress = False
+        if self._app_mode is AppMode.DEMO and self._lab_dwell.needs_update:
+            lab_state = self._lab_dwell.update(hover_roi, timestamp_s=result.timestamp)
+            lab_suppress = lab_state.suppress_ink
+            if lab_state.button_state is not None:
+                self._camera_view.set_lab_dwell_state(lab_state)
+            lab_hovered_id = (
+                lab_state.button_state.hovered_id if lab_state.button_state is not None else None
+            )
+            lab_progress = (
+                lab_state.button_state.progress if lab_state.button_state is not None else 0.0
+            )
+            self.lab_lookup_panel.set_dwell_progress(lab_hovered_id, lab_progress)
+            if lab_state.triggered_code is not None:
+                self.select_lab_suggestion(lab_state.triggered_code)
+            elif lab_state.triggered_new_lookup:
+                self.start_new_lab_lookup(preserve_dwell_guard=True)
+
         if self._interaction_mechanism is None:
             return None
 
         snapshot = self._interaction_mechanism.update(
             result,
             timestamp_s=result.timestamp,
-            suppress_ink=dwell_state.suppress_ink or top3_suppress,
+            suppress_ink=dwell_state.suppress_ink or top3_suppress or lab_suppress,
         )
         if snapshot.state is InteractionState.INKING and self._can_replace_last_char:
             self._invalidate_last_replacement()
@@ -905,10 +1022,15 @@ class MainWindow(QMainWindow):
         self._reset_hand_pose()
         self._dwell_buttons.reset()
         self._invalidate_last_replacement()
+        self._lab_dwell.clear()
+        self._camera_view.set_lab_dwell_state(None)
+        self.lab_lookup_panel.set_dwell_progress(None, 0.0)
         self._camera_view.set_dwell_button_state(
             DwellButtonState(regions=self._dwell_buttons.regions)
         )
         self._camera_view.set_status_message("Đang kết nối webcam...")
+        if self._app_mode is AppMode.DEMO:
+            self._sync_lab_lookup(self.output_text, emit_found=False)
 
         tracker: HandTracker | None = None
         if self._hand_detector_factory is not None:
@@ -957,6 +1079,9 @@ class MainWindow(QMainWindow):
         self._reset_hand_pose()
         self._dwell_buttons.reset()
         self._invalidate_last_replacement()
+        self._lab_dwell.clear()
+        self._camera_view.set_lab_dwell_state(None)
+        self.lab_lookup_panel.set_dwell_progress(None, 0.0)
 
     def _set_tracking_result(self, result: TrackingResult | None) -> None:
         self._tracking_result = result
@@ -996,6 +1121,9 @@ class MainWindow(QMainWindow):
         self._reset_hand_pose()
         self._dwell_buttons.reset()
         self._invalidate_last_replacement()
+        self._lab_dwell.clear()
+        self._camera_view.set_lab_dwell_state(None)
+        self.lab_lookup_panel.set_dwell_progress(None, 0.0)
         self._camera_view.set_status_message(message)
 
     def _handle_mode_key(self, key: int) -> bool:

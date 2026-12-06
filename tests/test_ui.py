@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
-from PyQt6.QtCore import QCoreApplication, Qt
+from PyQt6.QtCore import QCoreApplication, QPoint, Qt
 from PyQt6.QtGui import QImage, QKeyEvent
 from PyQt6.QtTest import QTest
 
@@ -1705,6 +1705,282 @@ def test_main_window_xai_panel_updates_on_commit_and_top3_selection(
         window.collector_mode_button.click()
         qt_app.processEvents()
         assert window.xai_panel.isVisible() is False
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_lab_lookup_panel_prefix_autocomplete_match_and_not_found(
+    qt_app: QCoreApplication,
+) -> None:
+    from airwriting.ui.lab_lookup import LabCatalog, LabLookupPanel
+
+    catalog = LabCatalog.from_json()
+    panel = LabLookupPanel(catalog)
+    panel.show()
+    qt_app.processEvents()
+
+    try:
+        selected_codes: list[str] = []
+        new_lookup_clicks: list[bool] = []
+        panel.suggestion_selected.connect(selected_codes.append)
+        panel.new_lookup_requested.connect(lambda: new_lookup_clicks.append(True))
+
+        # Idle state
+        assert panel.current_query == ""
+        assert panel.suggestions == ()
+        assert panel.matched_record is None
+        assert panel.is_not_found is False
+        assert panel.result_card.isVisible() is False
+        assert panel.not_found_label.isVisible() is False
+
+        # 1-char prefix 'A' -> up to 3 suggestions shown, clicking emits exact 4-char code
+        panel.set_query("A")
+        assert 1 <= len(panel.suggestions) <= 3
+        assert panel.suggestion_buttons[0].isVisible() is True
+        assert "A3K8" in panel.suggestion_buttons[0].text()
+        panel.set_dwell_progress("lab_sug_0", 0.5)
+        assert "50%" in panel.suggestion_buttons[0].text()
+        panel.set_dwell_progress(None, 0.0)
+        assert "50%" not in panel.suggestion_buttons[0].text()
+        panel.suggestion_buttons[0].click()
+        assert selected_codes == ["A3K8"]
+
+        # 2-char prefix 'A3' -> narrows suggestions
+        panel.set_query("A3")
+        assert all(rec.code.startswith("A3") for rec in panel.suggestions)
+        assert len(panel.suggestions) == 2
+        assert panel.suggestion_buttons[2].isVisible() is False
+
+        # 4-char valid code -> opens Result Card with name, category, location, safety_note
+        matched = panel.set_query("A3K8")
+        assert matched is not None
+        assert panel.matched_record == matched
+        assert panel.is_not_found is False
+        assert panel.result_card.isVisible() is True
+        assert panel.not_found_label.isVisible() is False
+        assert "A3K8" in panel.result_code_label.text()
+        assert matched.name in panel.result_name_label.text()
+        assert matched.category in panel.result_category_label.text()
+        assert matched.location in panel.result_location_label.text()
+        assert matched.safety_note in panel.result_safety_label.text()
+        assert panel.new_lookup_button.isVisible() is True
+
+        # Unknown 4-char code -> clear 'Không tìm thấy mã trong danh mục' + 'Tra mã mới' button
+        missing = panel.set_query("ZZZZ")
+        assert missing is None
+        assert panel.matched_record is None
+        assert panel.is_not_found is True
+        assert panel.result_card.isVisible() is False
+        assert panel.not_found_label.isVisible() is True
+        assert "Không tìm thấy mã trong danh mục" in panel.not_found_label.text()
+        assert panel.new_lookup_button.isVisible() is True
+
+        panel.new_lookup_button.click()
+        assert new_lookup_clicks == [True]
+    finally:
+        panel.close()
+        qt_app.processEvents()
+
+
+def test_main_window_lab_lookup_autocomplete_dwell_result_and_mode_isolation(
+    qt_app: QCoreApplication,
+) -> None:
+    from airwriting.core.trajectory import CharacterSample
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.lab_lookup import LabCatalog
+
+    class SequenceRecognizer:
+        def __init__(self, responses: list[list[Prediction]]) -> None:
+            self._responses = list(responses)
+            self._idx = 0
+
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample
+            resp = self._responses[min(self._idx, len(self._responses) - 1)]
+            self._idx += 1
+            return resp[:k]
+
+    recognizer = SequenceRecognizer(
+        [
+            [Prediction("A", 95.0), Prediction("4", 3.0), Prediction("H", 2.0)],
+            [Prediction("3", 94.0), Prediction("8", 4.0), Prediction("B", 2.0)],
+            [Prediction("A", 95.0), Prediction("4", 3.0), Prediction("H", 2.0)],
+            [Prediction("3", 94.0), Prediction("8", 4.0), Prediction("B", 2.0)],
+            [Prediction("K", 92.0), Prediction("X", 5.0), Prediction("H", 3.0)],
+            [Prediction("9", 55.0), Prediction("8", 35.0), Prediction("0", 10.0)],
+        ]
+    )
+
+    config = load_config()
+    catalog = LabCatalog.from_json()
+    window = MainWindow(
+        config,
+        frame_source_factory=lambda: RepeatingFrameSource(open_ok=True),
+        recognizer=recognizer,
+        lab_catalog=catalog,
+        auto_start=False,
+    )
+    window.show()
+    qt_app.processEvents()
+
+    def _commit_one_stroke(t0: float) -> None:
+        window.process_tracking_result(_tracking_result(t0, (0.25, 0.30)))
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        window.process_tracking_result(_tracking_result(t0 + 0.05, (0.25, 0.30)))
+        window.process_tracking_result(_tracking_result(t0 + 0.25, (0.65, 0.65)))
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        window.process_tracking_result(_tracking_result(t0 + 0.35, (0.65, 0.65)))
+        QTest.keyPress(window, Qt.Key.Key_Return)
+        window.process_tracking_result(_tracking_result(t0 + 0.45, (0.65, 0.65)))
+
+    try:
+        central = window.centralWidget()
+        assert central is not None
+        assert not window.lab_lookup_panel.isHidden()
+        cam_rect = window.camera_view.geometry()
+        panel_origin = window.lab_lookup_panel.mapTo(
+            central, window.lab_lookup_panel.rect().topLeft()
+        )
+        assert panel_origin.x() >= cam_rect.right()
+
+        # 1. Commit 'A' then '3' -> Autocomplete filters to prefix 'A3'
+        _commit_one_stroke(0.0)
+        assert window.output_text == "A"
+        assert len(window.lab_lookup_panel.suggestions) == 3
+        assert window.lab_dwell_controller.is_active is True
+
+        _commit_one_stroke(1.0)
+        assert window.output_text == "A3"
+        assert [rec.code for rec in window.lab_lookup_panel.suggestions] == ["A3K8", "A3M4"]
+
+        # 2. Touchless Dwell (~0.5s) on suggestion #0 ('A3K8') while Space held and even if a
+        #    partial stroke exists: clears unfinished stroke, suppresses ink on trigger AND
+        #    follow-up frame while finger still rests in old slot 0, auto-fills 'A3K8' & opens card.
+        found_records: list[object] = []
+        window.lab_sample_found.connect(found_records.append)
+
+        # Leave an unfinished stroke on canvas before selecting Autocomplete
+        window.process_tracking_result(_tracking_result(1.60, (0.25, 0.30)))
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        window.process_tracking_result(_tracking_result(1.65, (0.25, 0.30)))
+        window.process_tracking_result(_tracking_result(1.75, (0.45, 0.50)))
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        window.process_tracking_result(_tracking_result(1.80, (0.45, 0.50)))
+        assert window.interaction_snapshot is not None
+        assert len(window.interaction_snapshot.completed_strokes) == 1
+
+        dwell_state = window.camera_view.lab_dwell_state
+        assert dwell_state is not None and dwell_state.button_state is not None
+        r0 = dwell_state.button_state.regions[0]
+        sx, sy = (r0.x_min + r0.x_max) / 2.0, (r0.y_min + r0.y_max) / 2.0
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        window.process_tracking_result(_tracking_result(2.00, (sx, sy)))
+        snap = window.process_tracking_result(_tracking_result(2.50, (sx, sy)))
+        # Follow-up frame while finger still rests inside vanished slot 0 must NOT draw ink!
+        follow_up = window.process_tracking_result(_tracking_result(2.55, (sx, sy)))
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+
+        assert snap is not None and snap.active_stroke == () and snap.completed_strokes == ()
+        assert follow_up is not None and follow_up.active_stroke == ()
+        assert window.output_text == "A3K8"
+        assert window.lab_lookup_panel.matched_record is not None
+        assert window.lab_lookup_panel.matched_record.code == "A3K8"
+        assert "Tủ chống cháy F1" in window.lab_lookup_panel.result_location_label.text()
+        assert window.lab_dwell_controller.has_new_lookup_button is True
+        assert len(found_records) == 1
+
+        # Mechanism hot-switch must NOT spuriously re-emit lab_sample_found
+        from airwriting.ui.threshold_panel import DemoMechanismId
+
+        window.select_mechanism(DemoMechanismId.M1)
+        window.select_mechanism(DemoMechanismId.M3)
+        assert len(found_records) == 1
+
+        # 3. Touchless Dwell (~0.5s) on 'Tra mã mới' resets code & suppresses follow-up stray ink
+        nl_state = window.camera_view.lab_dwell_state
+        assert nl_state is not None and nl_state.button_state is not None
+        nl_region = nl_state.button_state.regions[0]
+        nx, ny = (
+            (nl_region.x_min + nl_region.x_max) / 2.0,
+            (nl_region.y_min + nl_region.y_max) / 2.0,
+        )
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        window.process_tracking_result(_tracking_result(3.00, (nx, ny)))
+        window.process_tracking_result(_tracking_result(3.50, (nx, ny)))
+        nl_follow_up = window.process_tracking_result(_tracking_result(3.55, (nx, ny)))
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        assert nl_follow_up is not None and nl_follow_up.active_stroke == ()
+        assert window.output_text == ""
+        assert window.lab_lookup_panel.matched_record is None
+        assert window.lab_dwell_controller.is_active is False
+
+        # Move pointer back into writing canvas to release post-trigger guard
+        window.process_tracking_result(_tracking_result(3.60, (0.30, 0.40)))
+        assert window.lab_dwell_controller.needs_update is False
+
+        # 4. Type 4 chars 'A3K9' (not found) -> fix 4th char via Top-2 ('8') -> matches 'A3K8'
+        _commit_one_stroke(4.0)
+        _commit_one_stroke(5.0)
+        _commit_one_stroke(6.0)
+        _commit_one_stroke(7.0)
+        assert window.output_text == "A3K9"
+        assert window.lab_lookup_panel.is_not_found is True
+        assert "Không tìm thấy mã trong danh mục" in window.lab_lookup_panel.not_found_label.text()
+
+        window.prediction_panel.candidate_buttons[1].click()
+        assert window.output_text == "A3K8"
+        assert window.lab_lookup_panel.is_not_found is False
+        assert window.lab_lookup_panel.matched_record is not None
+        assert window.lab_lookup_panel.matched_record.code == "A3K8"
+        assert len(found_records) == 2
+
+        # 5. Direct overlay rendering & mouse clicks on CameraViewWidget work cleanly
+        frame = QImage(640, 480, QImage.Format.Format_RGB888)
+        frame.fill(0)
+        window.camera_view.set_frame(frame)
+        window.camera_view.grab()
+
+        nl_overlay = window.camera_view.lab_dwell_state
+        assert nl_overlay is not None and nl_overlay.button_state is not None
+        nl_pos = window.camera_view.roi_point_to_widget_pos(nx, ny)
+        assert nl_pos is not None
+        QTest.mouseClick(window.camera_view, Qt.MouseButton.LeftButton, pos=QPoint(*nl_pos))
+        assert window.output_text == ""
+
+        window.append_character("A3")
+        window.camera_view.grab()
+        s_pos = window.camera_view.roi_point_to_widget_pos(sx, sy)
+        assert s_pos is not None
+        QTest.mouseClick(window.camera_view, Qt.MouseButton.LeftButton, pos=QPoint(*s_pos))
+        assert window.output_text == "A3K8"
+
+        # 6. Camera restart (start_camera) preserves Lab Dwell sync when output_text is non-empty
+        window.start_camera()
+        assert pump_until(qt_app, lambda: window.fps > 0.0)
+        assert window.lab_dwell_controller.is_active is True
+        assert window.lab_dwell_controller.has_new_lookup_button is True
+        assert window.camera_view.lab_dwell_state is not None
+        window.stop_camera()
+        qt_app.processEvents()
+
+        # 7. Switching to Data Collector Mode hides Lab panel, clears Dwell, and guards API calls
+        window.collector_mode_button.click()
+        qt_app.processEvents()
+        assert window.lab_lookup_panel.isVisible() is False
+        assert window.lab_dwell_controller.is_active is False
+        assert window.camera_view.lab_dwell_state is None
+        assert window.select_lab_suggestion("C5T2") is None
+        assert window.output_text == "A3K8"
+        window.start_new_lab_lookup()
+        assert window.output_text == "A3K8"
+
+        # Returning to Demo Mode restores Lab Dwell without re-emitting lab_sample_found
+        found_before_return = len(found_records)
+        window.demo_mode_button.click()
+        qt_app.processEvents()
+        assert window.lab_dwell_controller.is_active is True
+        assert len(found_records) == found_before_return
     finally:
         window.close()
         qt_app.processEvents()
