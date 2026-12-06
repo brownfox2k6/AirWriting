@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from enum import StrEnum
 from pathlib import Path
 
 from PyQt6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, pyqtSignal
@@ -17,12 +18,14 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QPushButton,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from airwriting.config import AppConfig, load_config, save_config, validate_config
 from airwriting.core.camera import CameraWorker, FrameSource, Handedness, OpenCVFrameSource
+from airwriting.core.collector import DEFAULT_COLLECTION_DIR
 from airwriting.core.tracking import HandDetector, HandTracker, TrackingResult, TrackingState
 from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
 from airwriting.interaction.m1_dwell import M1DwellMechanism
@@ -34,6 +37,7 @@ from airwriting.interaction.state_machine import (
     InteractionState,
 )
 from airwriting.ui.camera_view import CameraViewWidget
+from airwriting.ui.data_collector import DataCollectorWidget
 from airwriting.ui.dwell_buttons import (
     DwellButtonController,
     DwellButtonId,
@@ -46,8 +50,15 @@ from airwriting.ui.threshold_panel import DemoMechanismId, ThresholdPanel, get_m
 DEFAULT_DEMO_CONFIG_PATH = Path.home() / ".config" / "airwriting" / "demo_config.json"
 
 
+class AppMode(StrEnum):
+    """Top-level workspace modes hosted by MainWindow."""
+
+    DEMO = "demo"
+    DATA_COLLECTOR = "data_collector"
+
+
 class MainWindow(QMainWindow):
-    """Primary AirWriting PyQt6 window hosting webcam viewport, switcher, & Demo controls."""
+    """Primary AirWriting PyQt6 window hosting Demo Mode & Data Collector Mode."""
 
     handedness_changed = pyqtSignal(object, arguments=["handedness"])
     text_changed = pyqtSignal(str, arguments=["text"])
@@ -55,6 +66,7 @@ class MainWindow(QMainWindow):
     sample_committed = pyqtSignal(object, arguments=["sample"])
     mechanism_changed = pyqtSignal(object, arguments=["mechanism_id"])
     config_changed = pyqtSignal(object, arguments=["config"])
+    app_mode_changed = pyqtSignal(object, arguments=["mode"])
 
     def __init__(
         self,
@@ -66,6 +78,7 @@ class MainWindow(QMainWindow):
         dwell_button_controller: DwellButtonController | None = None,
         earcon_player: EarconPlayer | None = None,
         config_save_path: Path | str | None = None,
+        collection_output_dir: Path | str | None = None,
         camera_index: int = 0,
         auto_start: bool = True,
         parent: QWidget | None = None,
@@ -75,6 +88,12 @@ class MainWindow(QMainWindow):
         self._config_save_path = (
             Path(config_save_path) if config_save_path is not None else DEFAULT_DEMO_CONFIG_PATH
         )
+        self._collection_output_dir = (
+            Path(collection_output_dir)
+            if collection_output_dir is not None
+            else DEFAULT_COLLECTION_DIR
+        )
+        self._app_mode = AppMode.DEMO
         self._camera_index = camera_index
         self._frame_source_factory: Callable[[], FrameSource] = (
             frame_source_factory
@@ -208,6 +227,36 @@ class MainWindow(QMainWindow):
         self.threshold_panel.save_requested.connect(self.save_current_config)
         self.threshold_panel.reset_requested.connect(self.reset_default_config)
 
+        # Workspace mode switcher (Demo Mode vs Data Collector Mode)
+        self.demo_mode_button = QPushButton("Demo Mode", parent=self)
+        self.demo_mode_button.setCheckable(True)
+        self.demo_mode_button.setChecked(True)
+
+        self.collector_mode_button = QPushButton("Thu thập dữ liệu", parent=self)
+        self.collector_mode_button.setCheckable(True)
+
+        self._mode_group = QButtonGroup(self)
+        self._mode_group.setExclusive(True)
+        self._mode_group.addButton(self.demo_mode_button)
+        self._mode_group.addButton(self.collector_mode_button)
+
+        self.demo_mode_button.clicked.connect(lambda: self.set_app_mode(AppMode.DEMO))
+        self.collector_mode_button.clicked.connect(
+            lambda: self.set_app_mode(AppMode.DATA_COLLECTOR)
+        )
+
+        self.data_collector_widget = DataCollectorWidget(
+            config,
+            output_dir=self._collection_output_dir,
+            parent=self,
+        )
+        self.data_collector_widget.sample_saved.connect(
+            lambda path: self._show_feedback(f"Đã lưu mẫu: {Path(path).name}")
+        )
+        self.data_collector_widget.sample_discarded.connect(
+            lambda: self._show_feedback("Đã hủy mẫu — viết lại")
+        )
+
         self._setup_shortcuts()
         self._build_layout()
         for child in self.findChildren(QWidget):
@@ -254,6 +303,8 @@ class MainWindow(QMainWindow):
 
         controls = QHBoxLayout()
         controls.setSpacing(8)
+        controls.addWidget(self.demo_mode_button)
+        controls.addWidget(self.collector_mode_button)
         controls.addWidget(self._handedness_label)
         controls.addWidget(self.right_hand_button)
         controls.addWidget(self.left_hand_button)
@@ -264,7 +315,9 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.audio_toggle_button)
         controls.addWidget(self.retry_button)
 
-        output_bar = QHBoxLayout()
+        self._output_bar_widget = QWidget(central)
+        output_bar = QHBoxLayout(self._output_bar_widget)
+        output_bar.setContentsMargins(0, 0, 0, 0)
         output_bar.setSpacing(8)
         output_bar.addWidget(self._output_label)
         output_bar.addWidget(self.output_text_display, stretch=1)
@@ -276,28 +329,44 @@ class MainWindow(QMainWindow):
         output_bar.addWidget(self._feedback_label)
 
         sidebar = QWidget(self)
-        sidebar.setMinimumWidth(290)
-        sidebar.setMaximumWidth(350)
+        sidebar.setMinimumWidth(300)
+        sidebar.setMaximumWidth(370)
         sidebar_layout = QVBoxLayout(sidebar)
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
         sidebar_layout.setSpacing(10)
 
-        switcher_group = QGroupBox("Cơ chế tương tác (Demo Mode)", parent=sidebar)
+        switcher_group = QGroupBox("Cơ chế tương tác", parent=sidebar)
         switcher_row = QHBoxLayout(switcher_group)
         switcher_row.setSpacing(6)
         switcher_row.addWidget(self.m1_button)
         switcher_row.addWidget(self.m2_button)
         switcher_row.addWidget(self.m3_button)
 
-        guide_group = QGroupBox("Hướng dẫn thao tác nhanh", parent=sidebar)
+        self._demo_panel = QWidget(sidebar)
+        demo_layout = QVBoxLayout(self._demo_panel)
+        demo_layout.setContentsMargins(0, 0, 0, 0)
+        demo_layout.setSpacing(10)
+        guide_group = QGroupBox("Hướng dẫn thao tác nhanh", parent=self._demo_panel)
         guide_layout = QVBoxLayout(guide_group)
         guide_layout.addWidget(self.instruction_body_label)
+        demo_layout.addWidget(guide_group)
+        demo_layout.addWidget(self.settings_toggle_button)
+        demo_layout.addWidget(self.threshold_panel)
+        demo_layout.addStretch(1)
+
+        self._collector_panel = QWidget(sidebar)
+        collector_layout = QVBoxLayout(self._collector_panel)
+        collector_layout.setContentsMargins(0, 0, 0, 0)
+        collector_layout.setSpacing(8)
+        collector_layout.addWidget(self.data_collector_widget)
+        collector_layout.addStretch(1)
+
+        self._mode_stack = QStackedWidget(sidebar)
+        self._mode_stack.addWidget(self._demo_panel)
+        self._mode_stack.addWidget(self._collector_panel)
 
         sidebar_layout.addWidget(switcher_group)
-        sidebar_layout.addWidget(guide_group)
-        sidebar_layout.addWidget(self.settings_toggle_button)
-        sidebar_layout.addWidget(self.threshold_panel)
-        sidebar_layout.addStretch(1)
+        sidebar_layout.addWidget(self._mode_stack, stretch=1)
         self._sidebar_layout = sidebar_layout
 
         body = QHBoxLayout()
@@ -306,7 +375,7 @@ class MainWindow(QMainWindow):
         body.addWidget(sidebar)
 
         root_layout.addLayout(controls)
-        root_layout.addLayout(output_bar)
+        root_layout.addWidget(self._output_bar_widget)
         root_layout.addLayout(body, stretch=1)
         self.setCentralWidget(central)
 
@@ -368,6 +437,38 @@ class MainWindow(QMainWindow):
     def config(self) -> AppConfig:
         return self._config
 
+    @property
+    def app_mode(self) -> AppMode:
+        return self._app_mode
+
+    def set_app_mode(self, mode: AppMode) -> None:
+        """Switch between Demo Mode and Data Collector Mode cleanly."""
+        for btn, target in (
+            (self.demo_mode_button, AppMode.DEMO),
+            (self.collector_mode_button, AppMode.DATA_COLLECTOR),
+        ):
+            blocker = QSignalBlocker(btn)
+            btn.setChecked(mode is target)
+            del blocker
+        if mode is self._app_mode:
+            return
+        self._app_mode = mode
+        self._reset_interaction_state()
+        self._dwell_buttons.reset()
+        self._camera_view.set_dwell_button_state(
+            DwellButtonState(regions=self._dwell_buttons.regions)
+        )
+        self._mode_stack.setCurrentWidget(
+            self._demo_panel if mode is AppMode.DEMO else self._collector_panel
+        )
+        self._output_bar_widget.setVisible(mode is AppMode.DEMO)
+        self.setWindowTitle(
+            "AirWriting — Demo Mode (Trạm tra cứu & Cơ chế M1/M2/M3)"
+            if mode is AppMode.DEMO
+            else "AirWriting — Data Collector Mode (Thu thập quỹ đạo JSON)"
+        )
+        self.app_mode_changed.emit(mode)
+
     def _create_mechanism(self, mechanism_id: DemoMechanismId) -> InteractionMechanism:
         if mechanism_id is DemoMechanismId.M1:
             return M1DwellMechanism(self._config)
@@ -403,6 +504,7 @@ class MainWindow(QMainWindow):
         ):
             self._interaction_mechanism.update_config(config)
         self.threshold_panel.set_config(config)
+        self.data_collector_widget.set_config(config)
         self.instruction_body_label.setText(
             get_mechanism_guide(self._active_mechanism_id, config=config).formatted_summary()
         )
@@ -612,6 +714,17 @@ class MainWindow(QMainWindow):
         self._publish_interaction_snapshot(snapshot)
 
         if snapshot.committed_sample is not None:
+            if self._app_mode is AppMode.DATA_COLLECTOR:
+                roi_rect = self._camera_view.active_roi_rect()
+                roi_size = (
+                    (roi_rect.width, roi_rect.height)
+                    if roi_rect is not None
+                    else snapshot.committed_sample.roi_size
+                )
+                self.data_collector_widget.set_pending_sample(
+                    snapshot.committed_sample,
+                    roi_size=roi_size,
+                )
             self.sample_committed.emit(snapshot.committed_sample)
 
         return snapshot
@@ -715,11 +828,19 @@ class MainWindow(QMainWindow):
         self._dwell_buttons.reset()
         self._camera_view.set_status_message(message)
 
+    def _handle_collector_review_key(self, key: int) -> bool:
+        if self._app_mode is not AppMode.DATA_COLLECTOR:
+            return False
+        return self.data_collector_widget.handle_review_key(key)
+
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
         if event is None:
             super().keyPressEvent(event)
             return
         if event.isAutoRepeat():
+            event.accept()
+            return
+        if self._handle_collector_review_key(event.key()):
             event.accept()
             return
         if isinstance(self._interaction_mechanism, M3SpacebarMechanism):
@@ -751,30 +872,39 @@ class MainWindow(QMainWindow):
         super().keyReleaseEvent(event)
 
     def eventFilter(self, watched: QObject, event: QEvent | None) -> bool:
-        if event is None or isinstance(watched, (QAbstractSpinBox, QLineEdit)):
+        if event is None or isinstance(watched, QAbstractSpinBox):
             return False
-        if isinstance(event, QKeyEvent) and isinstance(
-            self._interaction_mechanism, M3SpacebarMechanism
-        ):
-            if event.isAutoRepeat():
+        if isinstance(watched, QLineEdit) and not watched.isReadOnly():
+            return False
+        if isinstance(event, QKeyEvent):
+            if (
+                self._app_mode is AppMode.DATA_COLLECTOR
+                and event.type() is QEvent.Type.KeyPress
+                and not event.isAutoRepeat()
+                and self._handle_collector_review_key(event.key())
+            ):
                 event.accept()
                 return True
-            if event.type() is QEvent.Type.KeyPress:
-                if event.key() in (
-                    Qt.Key.Key_Space,
-                    Qt.Key.Key_Return,
-                    Qt.Key.Key_Enter,
-                ):
-                    self.keyPressEvent(event)
+            if isinstance(self._interaction_mechanism, M3SpacebarMechanism):
+                if event.isAutoRepeat():
+                    event.accept()
                     return True
-            elif event.type() is QEvent.Type.KeyRelease:
-                if event.key() in (
-                    Qt.Key.Key_Space,
-                    Qt.Key.Key_Return,
-                    Qt.Key.Key_Enter,
-                ):
-                    self.keyReleaseEvent(event)
-                    return True
+                if event.type() is QEvent.Type.KeyPress:
+                    if event.key() in (
+                        Qt.Key.Key_Space,
+                        Qt.Key.Key_Return,
+                        Qt.Key.Key_Enter,
+                    ):
+                        self.keyPressEvent(event)
+                        return True
+                elif event.type() is QEvent.Type.KeyRelease:
+                    if event.key() in (
+                        Qt.Key.Key_Space,
+                        Qt.Key.Key_Return,
+                        Qt.Key.Key_Enter,
+                    ):
+                        self.keyReleaseEvent(event)
+                        return True
         return False
 
     def closeEvent(self, event: QCloseEvent | None) -> None:
