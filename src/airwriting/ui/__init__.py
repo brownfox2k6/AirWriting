@@ -11,6 +11,12 @@ from airwriting.ui.dwell_buttons import (
     default_dwell_buttons,
 )
 from airwriting.ui.main_window import AppMode, MainWindow
+from airwriting.ui.questionnaire_forms import (
+    BorgFormWidget,
+    NasaTlxFormWidget,
+    SusRankingFormWidget,
+    SusRankingSubmission,
+)
 from airwriting.ui.threshold_panel import (
     DemoMechanismId,
     MechanismGuide,
@@ -32,6 +38,7 @@ from airwriting.ui.visual_feedback import (
 
 __all__ = [
     "AppMode",
+    "BorgFormWidget",
     "CameraViewWidget",
     "CursorShape",
     "CursorVisualStyle",
@@ -43,10 +50,13 @@ __all__ = [
     "DwellButtonState",
     "MainWindow",
     "MechanismGuide",
+    "NasaTlxFormWidget",
     "OutputTextBuffer",
     "OverlayRenderer",
     "STATE_VISUAL_STYLES",
     "STROKE_COLOR_PALETTE",
+    "SusRankingFormWidget",
+    "SusRankingSubmission",
     "ThresholdPanel",
     "TrajectoryPreviewWidget",
     "build_tuned_config",
