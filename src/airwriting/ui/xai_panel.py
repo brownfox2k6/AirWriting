@@ -1,0 +1,443 @@
+"""Lightweight XAI trajectory comparison panel (user normalized strokes vs canonical reference)."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from typing import Any, Final, cast
+
+from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPaintEvent, QPen, QPolygonF
+from PyQt6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+
+from airwriting.config import AppConfig, load_config
+from airwriting.core.trajectory import CharacterSample, Stroke
+from airwriting.recognition.starter_templates import get_reference_template
+from airwriting.ui.visual_feedback import STROKE_COLOR_PALETTE, stroke_color
+
+NormalizedStroke = tuple[tuple[float, float], ...]
+
+_DEFAULT_PADDING: Final[float] = 0.14
+_CANVAS_BG_RGB: Final[tuple[int, int, int]] = (15, 23, 42)
+_REF_COLOR: Final[QColor] = QColor(148, 163, 184, 120)
+_CASING_COLOR: Final[QColor] = QColor(2, 6, 23, 210)
+
+
+def normalize_strokes_aspect_preserving(
+    strokes: Sequence[Stroke],
+    *,
+    padding: float = _DEFAULT_PADDING,
+) -> tuple[NormalizedStroke, ...]:
+    """Normalize multi-stroke points into ``[padding, 1 - padding]^2`` keeping aspect ratio.
+
+    Centers the bounding box at ``(0.5, 0.5)`` and scales uniformly by ``max(width, height)`` so
+    narrow characters such as ``1``, ``I``, and ``L`` keep their proportions without distortion.
+    """
+    if (
+        isinstance(padding, bool)
+        or not isinstance(padding, (int, float))
+        or not math.isfinite(padding)
+        or not (0.0 <= float(padding) < 0.5)
+    ):
+        raise ValueError(f"padding must be finite and in [0.0, 0.5), got {padding!r}")
+
+    if not strokes:
+        return ()
+
+    all_points: list[tuple[float, float]] = []
+    raw_strokes: list[list[tuple[float, float]]] = []
+    for stroke in strokes:
+        if not stroke.points:
+            raise ValueError("Each stroke must contain at least one point")
+        pts: list[tuple[float, float]] = []
+        for pt in stroke.points:
+            x, y = float(pt.x), float(pt.y)
+            if not (math.isfinite(x) and math.isfinite(y)):
+                raise ValueError("Stroke coordinates must contain finite numbers")
+            pts.append((x, y))
+            all_points.append((x, y))
+        raw_strokes.append(pts)
+
+    xs = [pt[0] for pt in all_points]
+    ys = [pt[1] for pt in all_points]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    cx = (min_x + max_x) / 2.0
+    cy = (min_y + max_y) / 2.0
+    span = max(max_x - min_x, max_y - min_y)
+    usable = 1.0 - 2.0 * float(padding)
+
+    if span <= 1e-9:
+        return tuple(tuple((0.5, 0.5) for _ in stroke_pts) for stroke_pts in raw_strokes)
+
+    scale = usable / span
+    return tuple(
+        tuple((0.5 + (x - cx) * scale, 0.5 + (y - cy) * scale) for x, y in stroke_pts)
+        for stroke_pts in raw_strokes
+    )
+
+
+def _to_canvas_points(
+    normalized_stroke: NormalizedStroke,
+    square_rect: QRectF,
+) -> list[QPointF]:
+    return [
+        QPointF(
+            square_rect.left() + x * square_rect.width(),
+            square_rect.top() + y * square_rect.height(),
+        )
+        for x, y in normalized_stroke
+    ]
+
+
+def _draw_start_marker(painter: QPainter, start: QPointF, color: QColor) -> None:
+    painter.setPen(QPen(_CASING_COLOR, 1.5))
+    painter.setBrush(QColor(255, 255, 255))
+    painter.drawEllipse(start, 4.2, 4.2)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(color)
+    painter.drawEllipse(start, 2.2, 2.2)
+
+
+def _draw_direction_arrow(painter: QPainter, points: Sequence[QPointF], color: QColor) -> None:
+    """Draw a filled directional arrowhead at the end of a stroke when geometry allows."""
+    if len(points) < 2:
+        return
+    tip = points[-1]
+    tail: QPointF | None = None
+    for candidate in reversed(points[:-1]):
+        if math.hypot(tip.x() - candidate.x(), tip.y() - candidate.y()) >= 1.5:
+            tail = candidate
+            break
+    if tail is None:
+        return
+
+    angle = math.atan2(tip.y() - tail.y(), tip.x() - tail.x())
+    arrow_len = 8.5
+    spread = math.pi / 6.0
+    wing_left = QPointF(
+        tip.x() - arrow_len * math.cos(angle - spread),
+        tip.y() - arrow_len * math.sin(angle - spread),
+    )
+    wing_right = QPointF(
+        tip.x() - arrow_len * math.cos(angle + spread),
+        tip.y() - arrow_len * math.sin(angle + spread),
+    )
+    triangle = QPolygonF([tip, wing_left, wing_right])
+    painter.setPen(QPen(_CASING_COLOR, 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.setBrush(color)
+    painter.drawPolygon(triangle)
+
+
+def _draw_reference_strokes(
+    painter: QPainter,
+    square: QRectF,
+    reference_strokes: tuple[NormalizedStroke, ...],
+) -> None:
+    ref_pen = QPen(_REF_COLOR, 4.0, Qt.PenStyle.DashLine)
+    ref_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    ref_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    for norm_stroke in reference_strokes:
+        pts = _to_canvas_points(norm_stroke, square)
+        if len(pts) >= 2:
+            painter.setPen(ref_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPolyline(QPolygonF(pts))
+        if pts:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(203, 213, 225, 130))
+            painter.drawEllipse(pts[0], 3.0, 3.0)
+
+
+def _draw_user_strokes(
+    painter: QPainter,
+    square: QRectF,
+    user_strokes: tuple[NormalizedStroke, ...],
+) -> None:
+    for stroke_idx, norm_stroke in enumerate(user_strokes):
+        pts = _to_canvas_points(norm_stroke, square)
+        if not pts:
+            continue
+        color = stroke_color(stroke_idx)
+        if len(pts) >= 2:
+            polyline = QPolygonF(pts)
+            casing_pen = QPen(_CASING_COLOR, 4.6)
+            casing_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            casing_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(casing_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPolyline(polyline)
+
+            ink_pen = QPen(color, 2.6)
+            ink_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            ink_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(ink_pen)
+            painter.drawPolyline(polyline)
+
+        _draw_start_marker(painter, pts[0], color)
+        _draw_direction_arrow(painter, pts, color)
+
+
+def _paint_comparison_canvas(
+    painter: QPainter,
+    bounds: QRectF,
+    user_strokes: tuple[NormalizedStroke, ...],
+    reference_strokes: tuple[NormalizedStroke, ...],
+) -> None:
+    """Shared painter routine used both on-screen and for offscreen ``QImage`` tests."""
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.fillRect(bounds, QColor(*_CANVAS_BG_RGB))
+
+    side = max(20.0, min(bounds.width(), bounds.height()) - 8.0)
+    square = QRectF(
+        bounds.center().x() - side / 2.0,
+        bounds.center().y() - side / 2.0,
+        side,
+        side,
+    )
+
+    painter.setPen(QPen(QColor(51, 65, 85), 1.0))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawRoundedRect(square, 6.0, 6.0)
+
+    # Subtle center crosshair helps judge stroke placement and symmetry
+    guide_pen = QPen(QColor(51, 65, 85, 110), 1.0, Qt.PenStyle.DotLine)
+    painter.setPen(guide_pen)
+    painter.drawLine(
+        QPointF(square.center().x(), square.top() + 4.0),
+        QPointF(square.center().x(), square.bottom() - 4.0),
+    )
+    painter.drawLine(
+        QPointF(square.left() + 4.0, square.center().y()),
+        QPointF(square.right() - 4.0, square.center().y()),
+    )
+
+    if not user_strokes and not reference_strokes:
+        painter.setPen(QColor(148, 163, 184))
+        font = QFont()
+        font.setPointSize(9)
+        painter.setFont(font)
+        painter.drawText(
+            square.adjusted(8.0, 8.0, -8.0, -8.0),
+            int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
+            "Commit một ký tự để đối chiếu quỹ đạo với mẫu chuẩn.",
+        )
+        return
+
+    _draw_reference_strokes(painter, square, reference_strokes)
+    _draw_user_strokes(painter, square, user_strokes)
+
+
+class _XAICanvasWidget(QWidget):
+    """Square drawing surface rendering user strokes overlaid on canonical template strokes."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(cast(Any, parent))
+        self._user_strokes: tuple[NormalizedStroke, ...] = ()
+        self._reference_strokes: tuple[NormalizedStroke, ...] = ()
+        self.setFixedSize(184, 184)
+
+    def set_strokes(
+        self,
+        user_strokes: tuple[NormalizedStroke, ...],
+        reference_strokes: tuple[NormalizedStroke, ...],
+    ) -> None:
+        self._user_strokes = user_strokes
+        self._reference_strokes = reference_strokes
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent | None) -> None:
+        del event
+        painter = QPainter(self)
+        _paint_comparison_canvas(
+            painter,
+            QRectF(self.rect()),
+            self._user_strokes,
+            self._reference_strokes,
+        )
+        painter.end()
+
+
+class XAIExplainPanel(QWidget):
+    """Sidebar panel showing aspect-preserving user vs canonical trajectory overlay."""
+
+    def __init__(
+        self,
+        *,
+        config: AppConfig | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(cast(Any, parent))
+        self._config: AppConfig = load_config() if config is None else config
+        self._user_sample: CharacterSample | None = None
+        self._reference_label: str | None = None
+        self._reference_template: CharacterSample | None = None
+        self._confidence: float | None = None
+        self._user_norm: tuple[NormalizedStroke, ...] = ()
+        self._ref_norm: tuple[NormalizedStroke, ...] = ()
+
+        self._summary_label = QLabel(
+            "Chưa có dữ liệu đối chiếu sau Commit.",
+            parent=self,
+        )
+        self._summary_label.setWordWrap(True)
+        self._canvas = _XAICanvasWidget(parent=self)
+        self._legend_chips: list[QLabel] = []
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+
+        self._build_layout()
+
+    def _build_layout(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(4)
+
+        group = QGroupBox("Đối chiếu quỹ đạo (XAI nhẹ)", parent=self)
+        layout = QVBoxLayout(group)
+        layout.setSpacing(6)
+        layout.addWidget(self._summary_label)
+        layout.addWidget(self._canvas, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        legend_row = QHBoxLayout()
+        legend_row.setSpacing(8)
+        for idx, (r, g, b) in enumerate(STROKE_COLOR_PALETTE, start=1):
+            label_suffix = "+" if idx == len(STROKE_COLOR_PALETTE) else ""
+            chip = QLabel(f"● Nét {idx}{label_suffix}", parent=group)
+            chip.setStyleSheet(f"color: rgb({r}, {g}, {b}); font-size: 11px; font-weight: bold;")
+            legend_row.addWidget(chip)
+            self._legend_chips.append(chip)
+        ref_chip = QLabel("┄ Mẫu chuẩn", parent=group)
+        ref_chip.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        legend_row.addWidget(ref_chip)
+        self._legend_chips.append(ref_chip)
+        legend_row.addStretch(1)
+        layout.addLayout(legend_row)
+        root.addWidget(group)
+
+    @property
+    def user_sample(self) -> CharacterSample | None:
+        """Return the committed user ``CharacterSample`` currently shown."""
+        return self._user_sample
+
+    @property
+    def reference_label(self) -> str | None:
+        """Return the label of the canonical background template currently displayed."""
+        return self._reference_label
+
+    @property
+    def reference_template(self) -> CharacterSample | None:
+        """Return the loaded canonical ``CharacterSample`` from starter templates (#38)."""
+        return self._reference_template
+
+    @property
+    def user_normalized_strokes(self) -> tuple[NormalizedStroke, ...]:
+        """Return cached aspect-normalized user strokes."""
+        return self._user_norm
+
+    @property
+    def reference_normalized_strokes(self) -> tuple[NormalizedStroke, ...]:
+        """Return cached aspect-normalized canonical template strokes."""
+        return self._ref_norm
+
+    @property
+    def summary_text(self) -> str:
+        """Return the human-readable comparison caption shown above the XAI canvas."""
+        return self._summary_label.text()
+
+    @property
+    def canvas(self) -> _XAICanvasWidget:
+        """Return the internal square canvas widget."""
+        return self._canvas
+
+    def set_config(self, config: AppConfig) -> None:
+        """Update active ``AppConfig`` and refresh loaded canonical template if any."""
+        self._config = config
+        if (
+            self._reference_label is not None
+            and self._reference_label in config.characters.all_labels
+        ):
+            self.set_reference_label(self._reference_label, confidence=self._confidence)
+
+    def _load_normalized_reference(
+        self, reference_label: str
+    ) -> tuple[CharacterSample, tuple[NormalizedStroke, ...]]:
+        template = get_reference_template(reference_label, self._config)
+        return template, normalize_strokes_aspect_preserving(template.strokes)
+
+    def _apply_reference_state(
+        self,
+        reference_label: str,
+        template: CharacterSample,
+        ref_norm: tuple[NormalizedStroke, ...],
+        confidence: float | None,
+    ) -> None:
+        self._reference_label = reference_label
+        self._reference_template = template
+        self._ref_norm = ref_norm
+        self._confidence = confidence
+
+    def set_comparison(
+        self,
+        sample: CharacterSample,
+        reference_label: str,
+        *,
+        confidence: float | None = None,
+    ) -> None:
+        """Update both user trajectory and canonical reference template after a Commit."""
+        # Validate and normalize both inputs before mutating widget state.
+        user_norm = normalize_strokes_aspect_preserving(sample.strokes)
+        template, ref_norm = self._load_normalized_reference(reference_label)
+        self._user_sample = sample
+        self._user_norm = user_norm
+        self._apply_reference_state(reference_label, template, ref_norm, confidence)
+        self._update_display()
+
+    def set_reference_label(
+        self,
+        reference_label: str,
+        *,
+        confidence: float | None = None,
+    ) -> None:
+        """Swap background canonical template while preserving the user's strokes."""
+        template, ref_norm = self._load_normalized_reference(reference_label)
+        self._apply_reference_state(reference_label, template, ref_norm, confidence)
+        self._update_display()
+
+    def clear(self) -> None:
+        """Reset panel back to its empty placeholder state."""
+        self._user_sample = None
+        self._reference_label = None
+        self._reference_template = None
+        self._confidence = None
+        self._user_norm = ()
+        self._ref_norm = ()
+        self._summary_label.setText("Chưa có dữ liệu đối chiếu sau Commit.")
+        self._canvas.set_strokes((), ())
+
+    def render_canvas_image(self, size: int = 200) -> QImage:
+        """Render the current trajectory comparison canvas offscreen for testing/export."""
+        if size < 32:
+            raise ValueError(f"size must be >= 32, got {size}")
+        image = QImage(size, size, QImage.Format.Format_ARGB32)
+        painter = QPainter(image)
+        _paint_comparison_canvas(
+            painter,
+            QRectF(0.0, 0.0, float(size), float(size)),
+            self._user_norm,
+            self._ref_norm,
+        )
+        painter.end()
+        return image
+
+    def _update_display(self) -> None:
+        ref_count = self._reference_template.num_strokes if self._reference_template else 0
+        user_count = self._user_sample.num_strokes if self._user_sample else 0
+        conf_suffix = f" ({self._confidence:.0f}%)" if self._confidence is not None else ""
+        if self._user_sample is not None and self._reference_label is not None:
+            self._summary_label.setText(
+                f"Bạn viết ({user_count} nét) vs Mẫu '{self._reference_label}'{conf_suffix} "
+                f"({ref_count} nét chuẩn)"
+            )
+        elif self._reference_label is not None:
+            self._summary_label.setText(f"Mẫu chuẩn '{self._reference_label}' ({ref_count} nét)")
+        self._canvas.set_strokes(self._user_norm, self._ref_norm)
