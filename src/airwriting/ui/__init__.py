@@ -3,20 +3,19 @@
 from airwriting.ui.camera_view import CameraViewWidget, OverlayRenderer
 from airwriting.ui.data_collector import DataCollectorWidget, TrajectoryPreviewWidget
 from airwriting.ui.dwell_buttons import (
+    TOP3_DWELL_SLOTS,
     DwellButtonController,
     DwellButtonId,
     DwellButtonRegion,
     DwellButtonState,
     OutputTextBuffer,
+    Top3DwellCandidate,
+    Top3DwellController,
+    Top3DwellState,
     default_dwell_buttons,
 )
 from airwriting.ui.main_window import AppMode, MainWindow
-from airwriting.ui.questionnaire_forms import (
-    BorgFormWidget,
-    NasaTlxFormWidget,
-    SusRankingFormWidget,
-    SusRankingSubmission,
-)
+from airwriting.ui.prediction_panel import PredictionPanel
 from airwriting.ui.threshold_panel import (
     DemoMechanismId,
     MechanismGuide,
@@ -38,7 +37,6 @@ from airwriting.ui.visual_feedback import (
 
 __all__ = [
     "AppMode",
-    "BorgFormWidget",
     "CameraViewWidget",
     "CursorShape",
     "CursorVisualStyle",
@@ -50,14 +48,16 @@ __all__ = [
     "DwellButtonState",
     "MainWindow",
     "MechanismGuide",
-    "NasaTlxFormWidget",
     "OutputTextBuffer",
     "OverlayRenderer",
+    "PredictionPanel",
     "STATE_VISUAL_STYLES",
     "STROKE_COLOR_PALETTE",
-    "SusRankingFormWidget",
-    "SusRankingSubmission",
+    "TOP3_DWELL_SLOTS",
     "ThresholdPanel",
+    "Top3DwellCandidate",
+    "Top3DwellController",
+    "Top3DwellState",
     "TrajectoryPreviewWidget",
     "build_tuned_config",
     "default_dwell_buttons",

@@ -27,6 +27,7 @@ from airwriting.config import AppConfig, load_config, save_config, validate_conf
 from airwriting.core.camera import CameraWorker, FrameSource, Handedness, OpenCVFrameSource
 from airwriting.core.collector import DEFAULT_COLLECTION_DIR
 from airwriting.core.tracking import HandDetector, HandTracker, TrackingResult, TrackingState
+from airwriting.core.trajectory import CharacterSample
 from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
 from airwriting.interaction.m1_dwell import M1DwellMechanism
 from airwriting.interaction.m2_gesture import M2GestureMechanism
@@ -36,6 +37,8 @@ from airwriting.interaction.state_machine import (
     InteractionSnapshot,
     InteractionState,
 )
+from airwriting.recognition.base import Prediction, Recognizer
+from airwriting.recognition.factory import create_recognizer
 from airwriting.ui.camera_view import CameraViewWidget
 from airwriting.ui.data_collector import DataCollectorWidget
 from airwriting.ui.dwell_buttons import (
@@ -43,8 +46,10 @@ from airwriting.ui.dwell_buttons import (
     DwellButtonId,
     DwellButtonState,
     OutputTextBuffer,
+    Top3DwellController,
 )
 from airwriting.ui.earcons import EarconPlayer
+from airwriting.ui.prediction_panel import PredictionPanel
 from airwriting.ui.threshold_panel import DemoMechanismId, ThresholdPanel, get_mechanism_guide
 
 DEFAULT_DEMO_CONFIG_PATH = Path.home() / ".config" / "airwriting" / "demo_config.json"
@@ -67,6 +72,7 @@ class MainWindow(QMainWindow):
     mechanism_changed = pyqtSignal(object, arguments=["mechanism_id"])
     config_changed = pyqtSignal(object, arguments=["config"])
     app_mode_changed = pyqtSignal(object, arguments=["mode"])
+    predictions_ready = pyqtSignal(list, arguments=["predictions"])
 
     def __init__(
         self,
@@ -76,6 +82,9 @@ class MainWindow(QMainWindow):
         hand_detector_factory: Callable[[], HandDetector] | None = None,
         interaction_mechanism: InteractionMechanism | None = None,
         dwell_button_controller: DwellButtonController | None = None,
+        top3_dwell_controller: Top3DwellController | None = None,
+        recognizer: Recognizer | None = None,
+        recognizer_factory: Callable[[AppConfig], Recognizer] | None = None,
         earcon_player: EarconPlayer | None = None,
         config_save_path: Path | str | None = None,
         collection_output_dir: Path | str | None = None,
@@ -115,6 +124,16 @@ class MainWindow(QMainWindow):
             if dwell_button_controller is not None
             else DwellButtonController()
         )
+        self._top3_dwell: Top3DwellController = (
+            top3_dwell_controller if top3_dwell_controller is not None else Top3DwellController()
+        )
+        self._custom_recognizer_injected: bool = recognizer is not None
+        self._recognizer: Recognizer | None = recognizer
+        self._recognizer_factory: Callable[[AppConfig], Recognizer] = (
+            recognizer_factory if recognizer_factory is not None else create_recognizer
+        )
+        self._last_predictions: tuple[Prediction, ...] = ()
+        self._can_replace_last_char: bool = False
         self._text_buffer = OutputTextBuffer()
         self._feedback_message = ""
         self._handedness = Handedness.RIGHT
@@ -134,6 +153,7 @@ class MainWindow(QMainWindow):
             DwellButtonState(regions=self._dwell_buttons.regions)
         )
         self._camera_view.dwell_button_clicked.connect(self._handle_dwell_action)
+        self._camera_view.top3_candidate_clicked.connect(self.select_prediction_rank)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._tracking_state_label = QLabel(TrackingState.OUT_OF_RANGE.display_label, parent=self)
         self._pose_label = QLabel(f"Dáng tay: {HandPose.UNKNOWN.display_label}", parent=self)
@@ -220,6 +240,12 @@ class MainWindow(QMainWindow):
         self.settings_toggle_button.setCheckable(True)
         self.settings_toggle_button.setChecked(False)
         self.settings_toggle_button.toggled.connect(self._set_threshold_panel_visible)
+
+        self.prediction_panel = PredictionPanel(
+            confidence_threshold=config.recognition.confidence_threshold,
+            parent=self,
+        )
+        self.prediction_panel.candidate_rank_selected.connect(self._apply_prediction_replacement)
 
         self.threshold_panel = ThresholdPanel(config, parent=self)
         self.threshold_panel.setVisible(False)
@@ -349,6 +375,7 @@ class MainWindow(QMainWindow):
         guide_group = QGroupBox("Hướng dẫn thao tác nhanh", parent=self._demo_panel)
         guide_layout = QVBoxLayout(guide_group)
         guide_layout.addWidget(self.instruction_body_label)
+        demo_layout.addWidget(self.prediction_panel)
         demo_layout.addWidget(guide_group)
         demo_layout.addWidget(self.settings_toggle_button)
         demo_layout.addWidget(self.threshold_panel)
@@ -441,6 +468,84 @@ class MainWindow(QMainWindow):
     def app_mode(self) -> AppMode:
         return self._app_mode
 
+    @property
+    def recognizer(self) -> Recognizer | None:
+        """Active character Recognizer (lazily instantiated from AppConfig on first access)."""
+        return self._ensure_recognizer()
+
+    @property
+    def last_predictions(self) -> tuple[Prediction, ...]:
+        """Most recent Top-K recognition predictions emitted in Demo Mode."""
+        return self._last_predictions
+
+    @property
+    def top3_dwell_controller(self) -> Top3DwellController:
+        return self._top3_dwell
+
+    def set_recognizer(self, recognizer: Recognizer | None) -> None:
+        """Attach or replace the character Recognizer seam."""
+        self._recognizer = recognizer
+        self._custom_recognizer_injected = recognizer is not None
+
+    def _ensure_recognizer(self) -> Recognizer | None:
+        if self._recognizer is not None:
+            return self._recognizer
+        try:
+            self._recognizer = self._recognizer_factory(self._config)
+        except (FileNotFoundError, ValueError) as exc:
+            self._show_feedback(f"Chưa nạp được bộ nhận diện: {exc}")
+            return None
+        return self._recognizer
+
+    def _invalidate_last_replacement(self) -> None:
+        self._can_replace_last_char = False
+        self.prediction_panel.set_can_replace(False)
+        self._top3_dwell.clear()
+        self._camera_view.set_top3_dwell_state(None)
+
+    def select_prediction_rank(self, rank_index: int) -> bool:
+        """Replace the most recently appended character with candidate ``rank_index`` (0..2)."""
+        if not self._can_replace_last_char or not (0 <= rank_index < len(self._last_predictions)):
+            return False
+        return self.prediction_panel.select_rank(rank_index) is not None
+
+    def _apply_prediction_replacement(self, rank_index: int) -> None:
+        if not self._can_replace_last_char or not (0 <= rank_index < len(self._last_predictions)):
+            return
+        chosen = self._last_predictions[rank_index]
+        if self._text_buffer.replace_last(chosen.label):
+            self._sync_output_text()
+            if self._top3_dwell.is_active:
+                self._top3_dwell.set_selected_index(rank_index)
+            self._show_feedback(f"Đã chọn Top-{rank_index + 1}: {chosen.label}")
+
+    def _recognize_committed_sample(self, sample: CharacterSample) -> list[Prediction]:
+        recognizer = self._ensure_recognizer()
+        if recognizer is None:
+            return []
+        predictions = recognizer.predict_top_k(sample, k=self._config.recognition.top_k)
+        if not predictions:
+            return []
+
+        self._last_predictions = tuple(predictions)
+        self._can_replace_last_char = True
+        self._text_buffer.append(predictions[0].label)
+        self._sync_output_text()
+
+        self.prediction_panel.set_predictions(
+            predictions,
+            selected_index=0,
+            can_replace=True,
+        )
+        top3_idle = self._top3_dwell.set_candidates(
+            [(pred.label, pred.confidence) for pred in predictions],
+            selected_index=0,
+            low_confidence=self.prediction_panel.is_low_confidence,
+        )
+        self._camera_view.set_top3_dwell_state(top3_idle)
+        self.predictions_ready.emit(list(predictions))
+        return list(predictions)
+
     def set_app_mode(self, mode: AppMode) -> None:
         """Switch between Demo Mode and Data Collector Mode cleanly."""
         for btn, target in (
@@ -455,6 +560,7 @@ class MainWindow(QMainWindow):
         self._app_mode = mode
         self._reset_interaction_state()
         self._dwell_buttons.reset()
+        self._invalidate_last_replacement()
         self._camera_view.set_dwell_button_state(
             DwellButtonState(regions=self._dwell_buttons.regions)
         )
@@ -481,6 +587,7 @@ class MainWindow(QMainWindow):
         if self._interaction_mechanism is not None:
             self._interaction_mechanism.reset()
         self._dwell_buttons.reset()
+        self._invalidate_last_replacement()
         self._camera_view.set_dwell_button_state(
             DwellButtonState(regions=self._dwell_buttons.regions)
         )
@@ -494,6 +601,7 @@ class MainWindow(QMainWindow):
     def apply_config(self, config: AppConfig) -> None:
         """Validate & apply ``AppConfig`` immediately to tracker, debouncer, & mechanism."""
         validate_config(config)
+        previous_model = self._config.recognition.active_model
         self._config = config
         self._pose_debouncer.set_debounce_s(config.m2_gesture.debounce_s)
         if self._tracker is not None:
@@ -503,6 +611,16 @@ class MainWindow(QMainWindow):
             (M1DwellMechanism, M2GestureMechanism, M3SpacebarMechanism),
         ):
             self._interaction_mechanism.update_config(config)
+        self.prediction_panel.set_confidence_threshold(config.recognition.confidence_threshold)
+        if self._top3_dwell.is_active:
+            self._camera_view.set_top3_dwell_state(
+                self._top3_dwell.set_low_confidence(self.prediction_panel.is_low_confidence)
+            )
+        if (
+            config.recognition.active_model != previous_model
+            and not self._custom_recognizer_injected
+        ):
+            self._recognizer = None
         self.threshold_panel.set_config(config)
         self.data_collector_widget.set_config(config)
         self.instruction_body_label.setText(
@@ -575,6 +693,7 @@ class MainWindow(QMainWindow):
         """Append committed character(s) to the Demo Mode output text buffer."""
         if not text:
             return
+        self._invalidate_last_replacement()
         self._text_buffer.append(text)
         self._sync_output_text()
 
@@ -582,11 +701,13 @@ class MainWindow(QMainWindow):
         """Delete the last character in the output text buffer."""
         removed = self._text_buffer.backspace()
         if removed:
+            self._invalidate_last_replacement()
             self._sync_output_text()
         return removed
 
     def clear_output_text(self) -> None:
         """Clear all characters from the output text buffer."""
+        self._invalidate_last_replacement()
         if self._text_buffer.is_empty:
             return
         self._text_buffer.clear()
@@ -703,14 +824,34 @@ class MainWindow(QMainWindow):
         if dwell_state.triggered_id is not None:
             self._handle_dwell_action(dwell_state.triggered_id)
 
+        top3_suppress = False
+        if self._app_mode is AppMode.DEMO and self._top3_dwell.is_active:
+            top3_state = self._top3_dwell.update(hover_roi, timestamp_s=result.timestamp)
+            top3_suppress = top3_state.suppress_ink
+            self._camera_view.set_top3_dwell_state(top3_state)
+            hovered_rank = (
+                self._top3_dwell.rank_for_button_id(top3_state.button_state.hovered_id)
+                if top3_state.button_state is not None
+                and top3_state.button_state.hovered_id is not None
+                else None
+            )
+            dwell_progress = (
+                top3_state.button_state.progress if top3_state.button_state is not None else 0.0
+            )
+            self.prediction_panel.set_dwell_progress(hovered_rank, dwell_progress)
+            if top3_state.triggered_index is not None:
+                self.select_prediction_rank(top3_state.triggered_index)
+
         if self._interaction_mechanism is None:
             return None
 
         snapshot = self._interaction_mechanism.update(
             result,
             timestamp_s=result.timestamp,
-            suppress_ink=dwell_state.suppress_ink,
+            suppress_ink=dwell_state.suppress_ink or top3_suppress,
         )
+        if snapshot.state is InteractionState.INKING and self._can_replace_last_char:
+            self._invalidate_last_replacement()
         self._publish_interaction_snapshot(snapshot)
 
         if snapshot.committed_sample is not None:
@@ -725,6 +866,8 @@ class MainWindow(QMainWindow):
                     snapshot.committed_sample,
                     roi_size=roi_size,
                 )
+            elif self._app_mode is AppMode.DEMO:
+                self._recognize_committed_sample(snapshot.committed_sample)
             self.sample_committed.emit(snapshot.committed_sample)
 
         return snapshot
@@ -737,6 +880,7 @@ class MainWindow(QMainWindow):
         self._set_tracking_result(None)
         self._reset_hand_pose()
         self._dwell_buttons.reset()
+        self._invalidate_last_replacement()
         self._camera_view.set_dwell_button_state(
             DwellButtonState(regions=self._dwell_buttons.regions)
         )
@@ -788,6 +932,7 @@ class MainWindow(QMainWindow):
         self._set_tracking_result(None)
         self._reset_hand_pose()
         self._dwell_buttons.reset()
+        self._invalidate_last_replacement()
 
     def _set_tracking_result(self, result: TrackingResult | None) -> None:
         self._tracking_result = result
@@ -826,12 +971,15 @@ class MainWindow(QMainWindow):
         self._set_tracking_result(None)
         self._reset_hand_pose()
         self._dwell_buttons.reset()
+        self._invalidate_last_replacement()
         self._camera_view.set_status_message(message)
 
-    def _handle_collector_review_key(self, key: int) -> bool:
-        if self._app_mode is not AppMode.DATA_COLLECTOR:
-            return False
-        return self.data_collector_widget.handle_review_key(key)
+    def _handle_mode_key(self, key: int) -> bool:
+        if self._app_mode is AppMode.DATA_COLLECTOR:
+            return self.data_collector_widget.handle_review_key(key)
+        if self._app_mode is AppMode.DEMO and self._can_replace_last_char:
+            return self.prediction_panel.handle_shortcut_key(key)
+        return False
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
         if event is None:
@@ -840,7 +988,7 @@ class MainWindow(QMainWindow):
         if event.isAutoRepeat():
             event.accept()
             return
-        if self._handle_collector_review_key(event.key()):
+        if self._handle_mode_key(event.key()):
             event.accept()
             return
         if isinstance(self._interaction_mechanism, M3SpacebarMechanism):
@@ -878,10 +1026,9 @@ class MainWindow(QMainWindow):
             return False
         if isinstance(event, QKeyEvent):
             if (
-                self._app_mode is AppMode.DATA_COLLECTOR
-                and event.type() is QEvent.Type.KeyPress
+                event.type() is QEvent.Type.KeyPress
                 and not event.isAutoRepeat()
-                and self._handle_collector_review_key(event.key())
+                and self._handle_mode_key(event.key())
             ):
                 event.accept()
                 return True
