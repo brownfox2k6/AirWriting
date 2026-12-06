@@ -106,12 +106,15 @@ class DwellButtonController:
         *,
         dwell_duration_s: float = 0.5,
         cooldown_s: float = 0.25,
+        button_zone_y_min: float = 0.0,
         button_zone_y_max: float | None = None,
     ) -> None:
         if not _is_finite_number(dwell_duration_s) or dwell_duration_s <= 0.0:
             raise ValueError(f"dwell_duration_s must be positive, got {dwell_duration_s}")
         if not _is_finite_number(cooldown_s) or cooldown_s < 0.0:
             raise ValueError(f"cooldown_s must be non-negative, got {cooldown_s}")
+        if not _is_finite_number(button_zone_y_min) or not (0.0 <= button_zone_y_min < 1.0):
+            raise ValueError(f"button_zone_y_min must be in [0, 1), got {button_zone_y_min}")
 
         resolved = default_dwell_buttons() if regions is None else tuple(regions)
         if not resolved:
@@ -121,16 +124,22 @@ class DwellButtonController:
             raise ValueError(f"Duplicate button_id values: {ids}")
 
         if button_zone_y_max is None:
-            zone_y = min(1.0, max(r.y_max for r in resolved) + 0.02)
+            zone_y_max = min(1.0, max(r.y_max for r in resolved) + 0.02)
         else:
-            if not _is_finite_number(button_zone_y_max) or not (0.0 < button_zone_y_max <= 1.0):
-                raise ValueError(f"button_zone_y_max must be in (0, 1], got {button_zone_y_max}")
-            zone_y = float(button_zone_y_max)
+            if not _is_finite_number(button_zone_y_max) or not (
+                button_zone_y_min < button_zone_y_max <= 1.0
+            ):
+                raise ValueError(
+                    f"button_zone_y_max must be in ({button_zone_y_min}, 1], "
+                    f"got {button_zone_y_max}"
+                )
+            zone_y_max = float(button_zone_y_max)
 
         self._regions: tuple[DwellButtonRegion, ...] = resolved
         self._dwell_duration_s: float = float(dwell_duration_s)
         self._cooldown_s: float = float(cooldown_s)
-        self._button_zone_y_max: float = zone_y
+        self._button_zone_y_min: float = float(button_zone_y_min)
+        self._button_zone_y_max: float = zone_y_max
 
         self._active_id: str | None = None
         self._entered_at: float | None = None
@@ -173,7 +182,7 @@ class DwellButtonController:
             return False
         if self.hit_test(point) is not None:
             return True
-        return 0.0 <= x <= 1.0 and 0.0 <= y <= self._button_zone_y_max
+        return 0.0 <= x <= 1.0 and self._button_zone_y_min <= y <= self._button_zone_y_max
 
     def reset(self) -> None:
         """Clear active hover, dwell timer, latch, and cooldown state."""
@@ -230,7 +239,7 @@ class DwellButtonController:
             self._entered_at = None
             self._latched_id = None
             x, y = point
-            in_strip = 0.0 <= x <= 1.0 and 0.0 <= y <= self._button_zone_y_max
+            in_strip = 0.0 <= x <= 1.0 and self._button_zone_y_min <= y <= self._button_zone_y_max
             return self._state(suppress_ink=in_strip)
 
         if hit.button_id == self._latched_id:
@@ -297,6 +306,198 @@ class OutputTextBuffer:
         self._chars.pop()
         return True
 
+    def replace_last(self, value: str) -> bool:
+        """Replace the most recently appended character with ``value`` without changing length."""
+        if not self._chars or not value:
+            return False
+        self._chars[-1] = value
+        return True
+
     def clear(self) -> None:
         """Remove all buffered characters."""
         self._chars.clear()
+
+
+TOP3_DWELL_SLOTS: tuple[tuple[str, float, float], ...] = (
+    ("top1", 0.04, 0.32),
+    ("top2", 0.36, 0.64),
+    ("top3", 0.68, 0.96),
+)
+TOP3_DWELL_Y_MIN = 0.87
+TOP3_DWELL_Y_MAX = 0.98
+TOP3_DWELL_ZONE_Y_MIN = 0.85
+
+
+@dataclass(frozen=True)
+class Top3DwellCandidate:
+    """Immutable display entry for one touchless Top-3 candidate card."""
+
+    rank_index: int
+    label: str
+    confidence: float
+
+
+@dataclass(frozen=True)
+class Top3DwellState:
+    """Per-frame touchless Top-3 Dwell card overlay state."""
+
+    button_state: DwellButtonState | None
+    candidates: tuple[Top3DwellCandidate, ...] = ()
+    selected_index: int | None = None
+    low_confidence: bool = False
+    triggered_index: int | None = None
+    triggered_label: str | None = None
+    suppress_ink: bool = False
+
+
+class Top3DwellController:
+    """Touchless bottom-strip Dwell (~0.5s) selector for Top-3 recognition candidates."""
+
+    def __init__(
+        self,
+        *,
+        dwell_duration_s: float = 0.5,
+        cooldown_s: float = 0.25,
+    ) -> None:
+        if not _is_finite_number(dwell_duration_s) or dwell_duration_s <= 0.0:
+            raise ValueError(f"dwell_duration_s must be positive, got {dwell_duration_s}")
+        if not _is_finite_number(cooldown_s) or cooldown_s < 0.0:
+            raise ValueError(f"cooldown_s must be non-negative, got {cooldown_s}")
+        self._dwell_duration_s = float(dwell_duration_s)
+        self._cooldown_s = float(cooldown_s)
+        self._candidates: tuple[Top3DwellCandidate, ...] = ()
+        self._selected_index: int | None = None
+        self._low_confidence: bool = False
+        self._controller: DwellButtonController | None = None
+        self._id_to_index: dict[str, int] = {}
+
+    @property
+    def is_active(self) -> bool:
+        """Return True when Top-3 candidates are currently active for touchless replacement."""
+        return self._controller is not None and bool(self._candidates)
+
+    @property
+    def candidates(self) -> tuple[Top3DwellCandidate, ...]:
+        return self._candidates
+
+    @property
+    def selected_index(self) -> int | None:
+        return self._selected_index
+
+    def set_candidates(
+        self,
+        candidates: Sequence[tuple[str, float]],
+        *,
+        selected_index: int = 0,
+        low_confidence: bool = False,
+    ) -> Top3DwellState:
+        """Activate up to 3 touchless candidate cards at the bottom strip of the Active ROI."""
+        trimmed = list(candidates)[: len(TOP3_DWELL_SLOTS)]
+        if not trimmed:
+            return self.clear()
+
+        entries: list[Top3DwellCandidate] = []
+        regions: list[DwellButtonRegion] = []
+        id_to_index: dict[str, int] = {}
+        for idx, (label, confidence) in enumerate(trimmed):
+            slot_id, x_min, x_max = TOP3_DWELL_SLOTS[idx]
+            entries.append(Top3DwellCandidate(rank_index=idx, label=label, confidence=confidence))
+            regions.append(
+                DwellButtonRegion(
+                    button_id=slot_id,
+                    label=f"{idx + 1}: {label} ({confidence:.0f}%)",
+                    x_min=x_min,
+                    y_min=TOP3_DWELL_Y_MIN,
+                    x_max=x_max,
+                    y_max=TOP3_DWELL_Y_MAX,
+                )
+            )
+            id_to_index[slot_id] = idx
+
+        self._candidates = tuple(entries)
+        self._selected_index = selected_index if 0 <= selected_index < len(entries) else 0
+        self._low_confidence = low_confidence
+        self._id_to_index = id_to_index
+        self._controller = DwellButtonController(
+            regions,
+            dwell_duration_s=self._dwell_duration_s,
+            cooldown_s=self._cooldown_s,
+            button_zone_y_min=TOP3_DWELL_ZONE_Y_MIN,
+            button_zone_y_max=1.0,
+        )
+        return self.current_idle_state()
+
+    def set_selected_index(self, index: int) -> Top3DwellState:
+        """Highlight the newly selected Top-K candidate without resetting hover latch."""
+        if 0 <= index < len(self._candidates):
+            self._selected_index = index
+        return self.current_idle_state()
+
+    def set_low_confidence(self, low_confidence: bool) -> Top3DwellState:
+        """Update the low-confidence highlight flag when threshold config changes."""
+        self._low_confidence = low_confidence
+        return self.current_idle_state()
+
+    def clear(self) -> Top3DwellState:
+        """Disable Top-3 touchless cards so the bottom ROI strip no longer suppresses ink."""
+        self._candidates = ()
+        self._selected_index = None
+        self._low_confidence = False
+        self._controller = None
+        self._id_to_index = {}
+        return Top3DwellState(button_state=None, suppress_ink=False)
+
+    def current_idle_state(self) -> Top3DwellState:
+        """Return a static display snapshot when no pointer update is being processed."""
+        if self._controller is None:
+            return Top3DwellState(button_state=None, suppress_ink=False)
+        return Top3DwellState(
+            button_state=DwellButtonState(regions=self._controller.regions),
+            candidates=self._candidates,
+            selected_index=self._selected_index,
+            low_confidence=self._low_confidence,
+            suppress_ink=False,
+        )
+
+    def is_point_in_button_zone(self, point: tuple[float, float] | None) -> bool:
+        """Return True if Top-3 cards are active and ``point`` lies in the bottom card strip."""
+        if not self.is_active or point is None:
+            return False
+        x, y = point
+        if not (_is_finite_number(x) and _is_finite_number(y)):
+            return False
+        return 0.0 <= x <= 1.0 and TOP3_DWELL_ZONE_Y_MIN <= y <= 1.0
+
+    def rank_for_button_id(self, button_id: str) -> int | None:
+        """Resolve a clicked/triggered slot id (``top1``..``top3``) to its 0-based rank index."""
+        return self._id_to_index.get(button_id)
+
+    def update(
+        self,
+        point: tuple[float, float] | None,
+        *,
+        timestamp_s: float,
+    ) -> Top3DwellState:
+        """Advance touchless Top-3 dwell hover/trigger state for one frame."""
+        if self._controller is None:
+            return Top3DwellState(button_state=None, suppress_ink=False)
+
+        raw_state = self._controller.update(point, timestamp_s=timestamp_s)
+        triggered_idx: int | None = None
+        triggered_label: str | None = None
+        if raw_state.triggered_id is not None:
+            idx = self._id_to_index.get(raw_state.triggered_id)
+            if idx is not None and 0 <= idx < len(self._candidates):
+                triggered_idx = idx
+                triggered_label = self._candidates[idx].label
+                self._selected_index = idx
+
+        return Top3DwellState(
+            button_state=raw_state,
+            candidates=self._candidates,
+            selected_index=self._selected_index,
+            low_confidence=self._low_confidence,
+            triggered_index=triggered_idx,
+            triggered_label=triggered_label,
+            suppress_ink=raw_state.suppress_ink,
+        )

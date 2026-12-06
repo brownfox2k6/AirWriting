@@ -1485,3 +1485,149 @@ def test_main_window_data_collector_mode_switch_commit_routing_and_shortcuts(
 
     window.close()
     qt_app.processEvents()
+
+
+def test_prediction_panel_warning_threshold_and_selection_signals(
+    qt_app: QCoreApplication,
+) -> None:
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.prediction_panel import PredictionPanel
+
+    panel = PredictionPanel(confidence_threshold=0.7)
+    chosen: list[str] = []
+    panel.candidate_selected.connect(chosen.append)
+
+    # High confidence (92% >= 70%) -> no warning banner
+    panel.set_predictions(
+        [Prediction("A", 92.0), Prediction("4", 5.0), Prediction("H", 3.0)],
+        selected_index=0,
+    )
+    assert panel.is_low_confidence is False
+    assert panel.is_warning_visible is False
+    assert "A" in panel.candidate_buttons[0].text()
+    assert "92%" in panel.candidate_buttons[0].text()
+
+    # Low confidence (58% < 70%) -> warning visible & Top-2/Top-3 highlighted
+    panel.set_predictions(
+        [Prediction("0", 58.0), Prediction("O", 29.0), Prediction("Q", 13.0)],
+        selected_index=0,
+    )
+    assert panel.is_low_confidence is True
+    assert panel.is_warning_visible is True
+
+    panel.candidate_buttons[1].click()
+    assert panel.selected_index == 1
+    assert chosen == ["O"]
+
+    assert panel.handle_shortcut_key(Qt.Key.Key_3) is True
+    assert panel.selected_index == 2
+    assert chosen == ["O", "Q"]
+
+    panel.close()
+    qt_app.processEvents()
+
+
+def test_main_window_live_recognition_top3_replacement_dwell_and_model_swap(
+    qt_app: QCoreApplication,
+) -> None:
+    from airwriting.core.trajectory import CharacterSample
+    from airwriting.recognition.base import Prediction, Recognizer
+    from airwriting.ui.dwell_buttons import TOP3_DWELL_Y_MAX, TOP3_DWELL_Y_MIN
+
+    class FakeRecognizer:
+        def __init__(self, responses: list[list[Prediction]]) -> None:
+            self._responses = list(responses)
+            self.calls = 0
+
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            self.calls += 1
+            return self._responses[min(self.calls - 1, len(self._responses) - 1)][:k]
+
+    fake = FakeRecognizer(
+        [
+            [Prediction("A", 92.0), Prediction("4", 5.0), Prediction("H", 3.0)],
+            [Prediction("0", 58.0), Prediction("O", 29.0), Prediction("Q", 13.0)],
+        ]
+    )
+    assert isinstance(fake, Recognizer)
+
+    config = load_config()
+    window = MainWindow(config, recognizer=fake, auto_start=False)
+    emitted_preds: list[list[Prediction]] = []
+    window.predictions_ready.connect(emitted_preds.append)
+
+    def _commit_one_stroke(t0: float) -> None:
+        window.process_tracking_result(_tracking_result(t0, (0.25, 0.30)))
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        window.process_tracking_result(_tracking_result(t0 + 0.05, (0.25, 0.30)))
+        window.process_tracking_result(_tracking_result(t0 + 0.25, (0.75, 0.65)))
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        window.process_tracking_result(_tracking_result(t0 + 0.35, (0.75, 0.65)))
+        QTest.keyPress(window, Qt.Key.Key_Return)
+        window.process_tracking_result(_tracking_result(t0 + 0.45, (0.75, 0.65)))
+
+    # Commit #1: confidence = 92% -> auto-appends "A", no low-confidence warning
+    _commit_one_stroke(0.0)
+    assert window.output_text == "A"
+    assert window.prediction_panel.is_low_confidence is False
+    assert window.prediction_panel.is_warning_visible is False
+    assert len(emitted_preds) == 1
+
+    # Commit #2: confidence = 58% -> appends "0", shows warning, Top-2 click replaces "0" -> "O"
+    _commit_one_stroke(1.0)
+    assert window.output_text == "A0"
+    assert window.prediction_panel.is_low_confidence is True
+    assert window.prediction_panel.is_warning_visible is True
+
+    window.prediction_panel.candidate_buttons[1].click()
+    assert window.output_text == "AO"
+
+    # Key '3' replaces ONLY the last character -> "AQ"
+    QTest.keyPress(window, Qt.Key.Key_3)
+    assert window.output_text == "AQ"
+
+    # Touchless Dwell (~0.5s) on Top-2 card in bottom ROI strip replaces "AQ" -> "AO"
+    # while suppress_ink=True blocks stray ink even when Space is held down
+    mid_y = (TOP3_DWELL_Y_MIN + TOP3_DWELL_Y_MAX) / 2.0
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    window.process_tracking_result(_tracking_result(2.00, (0.50, mid_y)))
+    snap = window.process_tracking_result(_tracking_result(2.50, (0.50, mid_y)))
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    assert window.output_text == "AO"
+    assert snap is not None and snap.active_stroke == ()
+
+    # Starting to ink a new character clears Top-3 dwell so bottom ROI does not clip strokes
+    window.process_tracking_result(_tracking_result(2.60, (0.30, 0.40)))
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    inking = window.process_tracking_result(_tracking_result(2.65, (0.30, 0.40)))
+    assert inking is not None and inking.state is InteractionState.INKING
+    assert window.top3_dwell_controller.is_active is False
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    window.clear_canvas()
+
+    # After Backspace, Top-3 replacement is invalidated (cannot alter earlier "A")
+    window.backspace_button.click()
+    assert window.output_text == "A"
+    assert window.select_prediction_rank(1) is False
+    assert window.output_text == "A"
+
+    # Model hot-swap via config.recognition.active_model without changing UI code
+    created_models: list[str] = []
+
+    def _factory(cfg: AppConfig) -> Recognizer:
+        created_models.append(cfg.recognition.active_model)
+        return FakeRecognizer([[Prediction("X", 95.0), Prediction("K", 3.0), Prediction("Y", 2.0)]])
+
+    swap_window = MainWindow(config, recognizer_factory=_factory, auto_start=False)
+    assert swap_window.recognizer is not None
+    assert created_models == ["dollar_p"]
+
+    swap_window.apply_config(
+        load_config(overrides={"recognition": {"active_model": "mobilenet_v3"}})
+    )
+    assert swap_window.recognizer is not None
+    assert created_models == ["dollar_p", "mobilenet_v3"]
+
+    window.close()
+    swap_window.close()
+    qt_app.processEvents()
