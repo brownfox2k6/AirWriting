@@ -34,6 +34,7 @@ from airwriting.ui.visual_feedback import (
     stroke_color,
     stroke_color_rgb,
 )
+from airwriting.ui.xai_panel import XAIExplainPanel, normalize_strokes_aspect_preserving
 
 __all__ = [
     "AppMode",
@@ -59,12 +60,14 @@ __all__ = [
     "Top3DwellController",
     "Top3DwellState",
     "TrajectoryPreviewWidget",
+    "XAIExplainPanel",
     "build_tuned_config",
     "default_dwell_buttons",
     "draw_dual_coded_cursor",
     "draw_stroke_polyline",
     "get_mechanism_guide",
     "get_state_style",
+    "normalize_strokes_aspect_preserving",
     "stroke_color",
     "stroke_color_rgb",
 ]

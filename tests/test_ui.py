@@ -1631,3 +1631,80 @@ def test_main_window_live_recognition_top3_replacement_dwell_and_model_swap(
     window.close()
     swap_window.close()
     qt_app.processEvents()
+
+
+def test_main_window_xai_panel_updates_on_commit_and_top3_selection(
+    qt_app: QCoreApplication,
+) -> None:
+    from airwriting.core.trajectory import CharacterSample
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.dwell_buttons import TOP3_DWELL_Y_MAX, TOP3_DWELL_Y_MIN
+
+    class FakeRecognizer:
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample
+            return [Prediction("0", 58.0), Prediction("O", 29.0), Prediction("Q", 13.0)][:k]
+
+    config = load_config()
+    window = MainWindow(config, recognizer=FakeRecognizer(), auto_start=False)
+    # Show at default window size (1120x740) to verify zero vertical overlap in sidebar
+    window.show()
+    qt_app.processEvents()
+
+    try:
+        central = window.centralWidget()
+        assert central is not None
+        # XAI panel lives in the Demo Mode sidebar and never obscures CameraViewWidget
+        assert not window.xai_panel.isHidden()
+        cam_rect = window.camera_view.geometry()
+        xai_origin = window.xai_panel.mapTo(central, window.xai_panel.rect().topLeft())
+        assert xai_origin.x() >= cam_rect.right()
+        # Canvas never compresses over its own legend chips inside XAIExplainPanel
+        assert window.xai_panel.canvas.height() == 184
+        assert window.xai_panel.height() >= window.xai_panel.minimumSizeHint().height()
+
+        assert window.xai_panel.user_sample is None
+        assert window.xai_panel.reference_label is None
+
+        # Commit a character -> XAI shows user sample overlaid on Top-1 ("0") canonical template
+        window.process_tracking_result(_tracking_result(0.0, (0.25, 0.30)))
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        window.process_tracking_result(_tracking_result(0.05, (0.25, 0.30)))
+        window.process_tracking_result(_tracking_result(0.25, (0.75, 0.65)))
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        window.process_tracking_result(_tracking_result(0.35, (0.75, 0.65)))
+        QTest.keyPress(window, Qt.Key.Key_Return)
+        window.process_tracking_result(_tracking_result(0.45, (0.75, 0.65)))
+
+        committed_user_sample = window.xai_panel.user_sample
+        assert committed_user_sample is not None
+        assert window.xai_panel.reference_label == "0"
+        assert window.xai_panel.reference_template is not None
+        assert window.xai_panel.reference_template.label == "0"
+
+        # Selecting Top-2 ("O") updates background reference while keeping committed_user_sample
+        window.prediction_panel.candidate_buttons[1].click()
+        assert window.xai_panel.user_sample == committed_user_sample
+        assert window.xai_panel.reference_label == "O"
+        assert window.xai_panel.reference_template is not None
+        assert window.xai_panel.reference_template.label == "O"
+
+        # Shortcut key '3' switches reference to Top-3 ("Q")
+        QTest.keyPress(window, Qt.Key.Key_3)
+        assert window.xai_panel.user_sample == committed_user_sample
+        assert window.xai_panel.reference_label == "Q"
+
+        # Touchless Dwell on Top-2 switches reference back to "O"
+        mid_y = (TOP3_DWELL_Y_MIN + TOP3_DWELL_Y_MAX) / 2.0
+        window.process_tracking_result(_tracking_result(1.00, (0.50, mid_y)))
+        window.process_tracking_result(_tracking_result(1.50, (0.50, mid_y)))
+        assert window.xai_panel.user_sample == committed_user_sample
+        assert window.xai_panel.reference_label == "O"
+
+        # Switching to DATA_COLLECTOR hides the Demo Mode XAI panel
+        window.collector_mode_button.click()
+        qt_app.processEvents()
+        assert window.xai_panel.isVisible() is False
+    finally:
+        window.close()
+        qt_app.processEvents()

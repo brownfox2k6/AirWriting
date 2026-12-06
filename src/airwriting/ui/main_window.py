@@ -12,12 +12,14 @@ from PyQt6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
     QButtonGroup,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -51,6 +53,7 @@ from airwriting.ui.dwell_buttons import (
 from airwriting.ui.earcons import EarconPlayer
 from airwriting.ui.prediction_panel import PredictionPanel
 from airwriting.ui.threshold_panel import DemoMechanismId, ThresholdPanel, get_mechanism_guide
+from airwriting.ui.xai_panel import XAIExplainPanel
 
 DEFAULT_DEMO_CONFIG_PATH = Path.home() / ".config" / "airwriting" / "demo_config.json"
 
@@ -247,6 +250,8 @@ class MainWindow(QMainWindow):
         )
         self.prediction_panel.candidate_rank_selected.connect(self._apply_prediction_replacement)
 
+        self.xai_panel = XAIExplainPanel(config=config, parent=self)
+
         self.threshold_panel = ThresholdPanel(config, parent=self)
         self.threshold_panel.setVisible(False)
         self.threshold_panel.config_changed.connect(self.apply_config)
@@ -376,6 +381,7 @@ class MainWindow(QMainWindow):
         guide_layout = QVBoxLayout(guide_group)
         guide_layout.addWidget(self.instruction_body_label)
         demo_layout.addWidget(self.prediction_panel)
+        demo_layout.addWidget(self.xai_panel)
         demo_layout.addWidget(guide_group)
         demo_layout.addWidget(self.settings_toggle_button)
         demo_layout.addWidget(self.threshold_panel)
@@ -389,7 +395,12 @@ class MainWindow(QMainWindow):
         collector_layout.addStretch(1)
 
         self._mode_stack = QStackedWidget(sidebar)
-        self._mode_stack.addWidget(self._demo_panel)
+        self._demo_scroll = QScrollArea(sidebar)
+        self._demo_scroll.setWidgetResizable(True)
+        self._demo_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._demo_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._demo_scroll.setWidget(self._demo_panel)
+        self._mode_stack.addWidget(self._demo_scroll)
         self._mode_stack.addWidget(self._collector_panel)
 
         sidebar_layout.addWidget(switcher_group)
@@ -517,6 +528,10 @@ class MainWindow(QMainWindow):
             self._sync_output_text()
             if self._top3_dwell.is_active:
                 self._top3_dwell.set_selected_index(rank_index)
+            try:
+                self.xai_panel.set_reference_label(chosen.label, confidence=chosen.confidence)
+            except KeyError:
+                self.xai_panel.clear()
             self._show_feedback(f"Đã chọn Top-{rank_index + 1}: {chosen.label}")
 
     def _recognize_committed_sample(self, sample: CharacterSample) -> list[Prediction]:
@@ -537,6 +552,14 @@ class MainWindow(QMainWindow):
             selected_index=0,
             can_replace=True,
         )
+        try:
+            self.xai_panel.set_comparison(
+                sample,
+                predictions[0].label,
+                confidence=predictions[0].confidence,
+            )
+        except KeyError:
+            self.xai_panel.clear()
         top3_idle = self._top3_dwell.set_candidates(
             [(pred.label, pred.confidence) for pred in predictions],
             selected_index=0,
@@ -565,7 +588,7 @@ class MainWindow(QMainWindow):
             DwellButtonState(regions=self._dwell_buttons.regions)
         )
         self._mode_stack.setCurrentWidget(
-            self._demo_panel if mode is AppMode.DEMO else self._collector_panel
+            self._demo_scroll if mode is AppMode.DEMO else self._collector_panel
         )
         self._output_bar_widget.setVisible(mode is AppMode.DEMO)
         self.setWindowTitle(
@@ -622,6 +645,7 @@ class MainWindow(QMainWindow):
         ):
             self._recognizer = None
         self.threshold_panel.set_config(config)
+        self.xai_panel.set_config(config)
         self.data_collector_widget.set_config(config)
         self.instruction_body_label.setText(
             get_mechanism_guide(self._active_mechanism_id, config=config).formatted_summary()
