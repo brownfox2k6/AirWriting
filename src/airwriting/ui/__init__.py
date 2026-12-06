@@ -1,6 +1,7 @@
 """PyQt6 UI components for the AirWriting application."""
 
 from airwriting.ui.camera_view import CameraViewWidget, OverlayRenderer
+from airwriting.ui.data_collector import DataCollectorWidget, TrajectoryPreviewWidget
 from airwriting.ui.dwell_buttons import (
     DwellButtonController,
     DwellButtonId,
@@ -9,7 +10,7 @@ from airwriting.ui.dwell_buttons import (
     OutputTextBuffer,
     default_dwell_buttons,
 )
-from airwriting.ui.main_window import MainWindow
+from airwriting.ui.main_window import AppMode, MainWindow
 from airwriting.ui.threshold_panel import (
     DemoMechanismId,
     MechanismGuide,
@@ -30,9 +31,11 @@ from airwriting.ui.visual_feedback import (
 )
 
 __all__ = [
+    "AppMode",
     "CameraViewWidget",
     "CursorShape",
     "CursorVisualStyle",
+    "DataCollectorWidget",
     "DemoMechanismId",
     "DwellButtonController",
     "DwellButtonId",
@@ -45,6 +48,7 @@ __all__ = [
     "STATE_VISUAL_STYLES",
     "STROKE_COLOR_PALETTE",
     "ThresholdPanel",
+    "TrajectoryPreviewWidget",
     "build_tuned_config",
     "default_dwell_buttons",
     "draw_dual_coded_cursor",

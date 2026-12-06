@@ -1327,3 +1327,161 @@ def test_main_window_threshold_panel_updates_live_saves_and_resets(
 
     window.close()
     qt_app.processEvents()
+
+
+def test_data_collector_widget_preview_save_retry_and_stage_break(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from airwriting.config import CharacterSetConfig
+    from airwriting.core.trajectory import (
+        CharacterSample,
+        Stroke,
+        TrajectoryPoint,
+        load_sample,
+        validate_sample,
+    )
+    from airwriting.ui.data_collector import DataCollectorWidget
+
+    base = load_config()
+    small_cfg = replace(
+        base,
+        characters=CharacterSetConfig(expected_strokes_map={"2": 1, "C": 1, "4": 2, "A": 3}),
+        experiment=replace(base.experiment, evaluation_characters=("2", "C", "4", "A")),
+    )
+    widget = DataCollectorWidget(small_cfg, output_dir=tmp_path, samples_per_char=2)
+    widget.resize(340, 560)
+    widget.show()
+
+    widget.writer_id_input.setText("W01")
+    widget.start_session_button.click()
+    assert widget.session is not None
+    assert widget.target_char_label.text() == "2"
+    assert "1/2" in widget.char_progress_label.text()
+    assert "0/8" in widget.total_progress_label.text()
+
+    sample = CharacterSample(
+        label="0",
+        writer_id="live",
+        mechanism="M3_spacebar",
+        roi_size=(640, 480),
+        strokes=(
+            Stroke(
+                points=(
+                    TrajectoryPoint(x=0.2, y=0.3, t=0.0),
+                    TrajectoryPoint(x=0.8, y=0.7, t=0.3),
+                )
+            ),
+        ),
+    )
+
+    # Preview renders offscreen and Retry discards without advancing progress
+    discarded: list[bool] = []
+    widget.sample_discarded.connect(lambda: discarded.append(True))
+    widget.set_pending_sample(sample)
+    widget.preview_widget.grab()
+    assert widget.has_pending_sample is True
+    assert widget.save_button.isEnabled() is True
+    assert widget.retry_button.isEnabled() is True
+
+    widget.retry_button.click()
+    assert widget.has_pending_sample is False
+    assert widget.session.completed_count == 0
+    assert discarded == [True]
+
+    # Save 4 samples (Stage 1 of 8) -> validates JSON and shows mid-session rest banner
+    saved_paths: list[str] = []
+    breaks: list[tuple[int, int]] = []
+    widget.sample_saved.connect(saved_paths.append)
+    widget.break_prompted.connect(lambda done, total: breaks.append((done, total)))
+
+    for _ in range(4):
+        widget.set_pending_sample(sample)
+        widget.save_button.click()
+
+    assert len(saved_paths) == 4
+    first_loaded = load_sample(saved_paths[0], config=small_cfg)
+    validate_sample(first_loaded, config=small_cfg)
+    assert first_loaded.writer_id == "W01"
+    assert first_loaded.label == "2"
+
+    assert widget.is_break_visible is True
+    assert breaks == [(4, 8)]
+
+    widget.resume_after_break_button.click()
+    assert widget.is_break_visible is False
+    assert widget.target_char_label.text() == "4"
+
+    widget.close()
+    qt_app.processEvents()
+
+
+def test_main_window_data_collector_mode_switch_commit_routing_and_shortcuts(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    from airwriting.core.trajectory import load_sample, validate_sample
+    from airwriting.ui.main_window import AppMode
+
+    config = load_config()
+    window = MainWindow(config, collection_output_dir=tmp_path, auto_start=False)
+    modes: list[AppMode] = []
+    window.app_mode_changed.connect(modes.append)
+
+    assert window.app_mode is AppMode.DEMO
+    window.collector_mode_button.click()
+    assert window.app_mode is AppMode.DATA_COLLECTOR
+    assert modes == [AppMode.DATA_COLLECTOR]
+
+    collector = window.data_collector_widget
+    collector.start_session("W09")
+    assert collector.session is not None
+    expected_label = collector.session.current_task.label if collector.session.current_task else ""
+
+    # Seed hover tracking first so M3 Spacebar marks tracking valid before pressing Space
+    window.process_tracking_result(_tracking_result(0.05, (0.25, 0.30)))
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    window.process_tracking_result(_tracking_result(0.10, (0.25, 0.30)))
+    window.process_tracking_result(_tracking_result(0.30, (0.75, 0.70)))
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    window.process_tracking_result(_tracking_result(0.40, (0.75, 0.70)))
+    QTest.keyPress(window, Qt.Key.Key_Return)
+    window.process_tracking_result(_tracking_result(0.50, (0.75, 0.70)))
+
+    assert collector.has_pending_sample is True
+
+    # Press 'R' to discard and rewrite
+    QTest.keyPress(window, Qt.Key.Key_R)
+    assert collector.has_pending_sample is False
+    assert collector.session.completed_count == 0
+
+    # Commit again and press Enter to persist validated JSON
+    window.process_tracking_result(_tracking_result(1.05, (0.25, 0.30)))
+    QTest.keyPress(window, Qt.Key.Key_Space)
+    window.process_tracking_result(_tracking_result(1.10, (0.25, 0.30)))
+    window.process_tracking_result(_tracking_result(1.30, (0.75, 0.70)))
+    QTest.keyRelease(window, Qt.Key.Key_Space)
+    window.process_tracking_result(_tracking_result(1.40, (0.75, 0.70)))
+    QTest.keyPress(window, Qt.Key.Key_Return)
+    window.process_tracking_result(_tracking_result(1.50, (0.75, 0.70)))
+
+    assert collector.has_pending_sample is True
+    saved_files: list[str] = []
+    collector.sample_saved.connect(saved_files.append)
+    QTest.keyPress(window, Qt.Key.Key_Return)
+
+    assert len(saved_files) == 1
+    assert collector.has_pending_sample is False
+    assert collector.session.completed_count == 1
+    loaded = load_sample(saved_files[0], config=config)
+    validate_sample(loaded, config=config)
+    assert loaded.writer_id == "W09"
+    assert loaded.label == expected_label
+
+    window.demo_mode_button.click()
+    assert window.app_mode is AppMode.DEMO
+
+    window.close()
+    qt_app.processEvents()

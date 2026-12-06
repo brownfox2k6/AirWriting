@@ -9,6 +9,14 @@ from airwriting.core.camera import (
     bgr_to_qimage,
     mirror_frame,
 )
+from airwriting.core.collector import (
+    DEFAULT_COLLECTION_DIR,
+    DEFAULT_SAMPLES_PER_CHAR,
+    CollectionTask,
+    DataCollectionSession,
+    build_stroke_hint,
+    validate_writer_id,
+)
 from airwriting.core.filters import OneEuroFilter, OneEuroFilter2D
 from airwriting.core.roi import (
     ROIRect,
@@ -37,8 +45,12 @@ from airwriting.core.tracking import (
 
 __all__ = [
     "CameraWorker",
+    "CollectionTask",
+    "DEFAULT_COLLECTION_DIR",
     "DEFAULT_HAND_MODEL_PATH",
     "DEFAULT_HAND_MODEL_URL",
+    "DEFAULT_SAMPLES_PER_CHAR",
+    "DataCollectionSession",
     "DetectedHand",
     "EXPECTED_HAND_LANDMARKS",
     "FPSCounter",
@@ -56,6 +68,7 @@ __all__ = [
     "TrackingState",
     "bgr_to_qimage",
     "build_hand_landmarker_options",
+    "build_stroke_hint",
     "denormalize_point_from_roi",
     "ensure_hand_model",
     "fit_aspect_rect",
@@ -65,4 +78,5 @@ __all__ = [
     "normalize_point_to_roi",
     "roi_in_viewport",
     "roi_to_pixel_rect",
+    "validate_writer_id",
 ]
