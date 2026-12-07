@@ -246,6 +246,30 @@ def test_multi_attempt_rewrite_timing_and_abandoned_trial_zero_success_time() ->
     assert failed_rec.auto_false_end == 0
 
 
+def test_rewrite_and_active_stroke_undo_sync_automatic_false_start() -> None:
+    tracker = TrialTelemetryTracker(load_config())
+    tracker.start_trial("P04", "1", "M1", 1, "A", start_time_s=10.0)
+
+    stroke = _stroke([(0.3, 0.2, 10.1), (0.3, 0.7, 10.5)])
+    tracker.on_stroke_completed(stroke, timestamp_s=10.5)
+    tracker.on_rewrite(timestamp_s=11.0)
+
+    active = _stroke([(0.4, 0.4, 11.1), (0.405, 0.4, 11.2)])
+    tracker.on_active_stroke_undo(active, timestamp_s=11.3)
+    record = tracker.finish_trial(
+        sample=None,
+        predicted_top1="",
+        confidence=0.0,
+        is_correct=False,
+        task_completed=False,
+        end_time_s=12.0,
+    )
+
+    assert record.attempt_no == 2
+    assert record.rewrite_count == 1
+    assert record.auto_false_start == 2
+
+
 def test_on_snapshot_tracks_strokes_undo_clear_and_rebased_commit() -> None:
     cfg = load_config()
     tracker = TrialTelemetryTracker(cfg)

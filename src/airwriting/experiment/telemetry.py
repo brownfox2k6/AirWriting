@@ -375,6 +375,19 @@ class TrialTelemetryTracker:
         self._strokes.pop()
         return True
 
+    def on_active_stroke_undo(self, stroke: Stroke, *, timestamp_s: float) -> None:
+        """Count a cancelled active stroke without popping an unrelated completed stroke."""
+        self._require_active()
+        ts = _require_non_negative_finite(timestamp_s, "timestamp_s")
+        if not isinstance(stroke, Stroke) or not stroke.points:
+            raise ValueError("Cancelled active stroke must contain at least one point")
+        if is_false_start_stroke(stroke, self._anomaly_cfg):
+            self._auto_false_start += 1
+            return
+        elapsed = ts - stroke.points[-1].t
+        if 0.0 <= elapsed < self._anomaly_cfg.quick_undo_window_s:
+            self._auto_false_start += 1
+
     def on_clear(self, *, timestamp_s: float) -> None:
         """Handle Clear canvas, checking if a just-written stroke was abandoned immediately."""
         self._require_active()
@@ -427,6 +440,7 @@ class TrialTelemetryTracker:
         ts = _require_non_negative_finite(timestamp_s, "timestamp_s")
         if ts < self._trial_start_time_s or ts < self._attempt_start_time_s:
             raise ValueError("on_rewrite timestamp_s cannot precede trial or attempt start time")
+        self._flag_quick_cancel_if_applicable(ts)
         self._attempt_no += 1
         self._rewrite_count += 1
         self._attempt_start_time_s = ts

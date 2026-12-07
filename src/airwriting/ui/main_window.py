@@ -29,7 +29,9 @@ from airwriting.config import AppConfig, load_config, save_config, validate_conf
 from airwriting.core.camera import CameraWorker, FrameSource, Handedness, OpenCVFrameSource
 from airwriting.core.collector import DEFAULT_COLLECTION_DIR
 from airwriting.core.tracking import HandDetector, HandTracker, TrackingResult, TrackingState
-from airwriting.core.trajectory import CharacterSample
+from airwriting.core.trajectory import CharacterSample, Stroke
+from airwriting.experiment.runner_session import RunnerSession, RunnerState, RunnerViewState
+from airwriting.experiment.telemetry import TelemetryCsvWriter
 from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
 from airwriting.interaction.m1_dwell import M1DwellMechanism
 from airwriting.interaction.m2_gesture import M2GestureMechanism
@@ -51,6 +53,7 @@ from airwriting.ui.dwell_buttons import (
     Top3DwellController,
 )
 from airwriting.ui.earcons import EarconPlayer
+from airwriting.ui.experiment_runner import ExperimentRunnerWidget
 from airwriting.ui.lab_lookup import (
     LabCatalog,
     LabLookupDwellController,
@@ -69,6 +72,7 @@ class AppMode(StrEnum):
 
     DEMO = "demo"
     DATA_COLLECTOR = "data_collector"
+    EXPERIMENT_RUNNER = "experiment_runner"
 
 
 class MainWindow(QMainWindow):
@@ -100,6 +104,7 @@ class MainWindow(QMainWindow):
         earcon_player: EarconPlayer | None = None,
         config_save_path: Path | str | None = None,
         collection_output_dir: Path | str | None = None,
+        experiment_session: RunnerSession | None = None,
         camera_index: int = 0,
         auto_start: bool = True,
         parent: QWidget | None = None,
@@ -115,6 +120,7 @@ class MainWindow(QMainWindow):
             else DEFAULT_COLLECTION_DIR
         )
         self._app_mode = AppMode.DEMO
+        self._experiment_session = experiment_session
         self._camera_index = camera_index
         self._frame_source_factory: Callable[[], FrameSource] = (
             frame_source_factory
@@ -287,14 +293,21 @@ class MainWindow(QMainWindow):
         self.collector_mode_button = QPushButton("Thu thập dữ liệu", parent=self)
         self.collector_mode_button.setCheckable(True)
 
+        self.experiment_mode_button = QPushButton("Experiment Runner", parent=self)
+        self.experiment_mode_button.setCheckable(True)
+
         self._mode_group = QButtonGroup(self)
         self._mode_group.setExclusive(True)
         self._mode_group.addButton(self.demo_mode_button)
         self._mode_group.addButton(self.collector_mode_button)
+        self._mode_group.addButton(self.experiment_mode_button)
 
         self.demo_mode_button.clicked.connect(lambda: self.set_app_mode(AppMode.DEMO))
         self.collector_mode_button.clicked.connect(
             lambda: self.set_app_mode(AppMode.DATA_COLLECTOR)
+        )
+        self.experiment_mode_button.clicked.connect(
+            lambda: self.set_app_mode(AppMode.EXPERIMENT_RUNNER)
         )
 
         self.data_collector_widget = DataCollectorWidget(
@@ -308,6 +321,15 @@ class MainWindow(QMainWindow):
         self.data_collector_widget.sample_discarded.connect(
             lambda: self._show_feedback("Đã hủy mẫu — viết lại")
         )
+
+        self.experiment_runner_widget = ExperimentRunnerWidget(parent=self)
+        self.experiment_runner_widget.set_session(experiment_session)
+        self.experiment_runner_widget.state_changed.connect(self._on_runner_state_changed)
+        self.experiment_runner_widget.backspace_requested.connect(self._runner_backspace)
+        self.experiment_runner_widget.rewrite_requested.connect(self._runner_rewrite)
+        self._runner_timer = QTimer(self)
+        self._runner_timer.setInterval(200)
+        self._runner_timer.timeout.connect(self._tick_runner)
 
         self._setup_shortcuts()
         self._build_layout()
@@ -357,6 +379,7 @@ class MainWindow(QMainWindow):
         controls.setSpacing(8)
         controls.addWidget(self.demo_mode_button)
         controls.addWidget(self.collector_mode_button)
+        controls.addWidget(self.experiment_mode_button)
         controls.addWidget(self._handedness_label)
         controls.addWidget(self.right_hand_button)
         controls.addWidget(self.left_hand_button)
@@ -416,6 +439,12 @@ class MainWindow(QMainWindow):
         collector_layout.addWidget(self.data_collector_widget)
         collector_layout.addStretch(1)
 
+        self._experiment_panel = QWidget(sidebar)
+        experiment_layout = QVBoxLayout(self._experiment_panel)
+        experiment_layout.setContentsMargins(0, 0, 0, 0)
+        experiment_layout.addWidget(self.experiment_runner_widget)
+        experiment_layout.addStretch(1)
+
         self._mode_stack = QStackedWidget(sidebar)
         self._demo_scroll = QScrollArea(sidebar)
         self._demo_scroll.setWidgetResizable(True)
@@ -424,6 +453,7 @@ class MainWindow(QMainWindow):
         self._demo_scroll.setWidget(self._demo_panel)
         self._mode_stack.addWidget(self._demo_scroll)
         self._mode_stack.addWidget(self._collector_panel)
+        self._mode_stack.addWidget(self._experiment_panel)
 
         sidebar_layout.addWidget(switcher_group)
         sidebar_layout.addWidget(self._mode_stack, stretch=1)
@@ -673,11 +703,154 @@ class MainWindow(QMainWindow):
         self.predictions_ready.emit(list(predictions))
         return list(predictions)
 
+    def experiment_session(self) -> RunnerSession | None:
+        return self._experiment_session
+
+    def configure_experiment(
+        self,
+        official_csv_path: Path | str,
+        *,
+        warmup_csv_path: Path | str | None = None,
+        recognizer: Recognizer | None = None,
+        mobilenet_checkpoint: Path | str | None = None,
+    ) -> RunnerSession:
+        """Create a runner session with caller-selected output paths and optional recognizer."""
+        if (
+            warmup_csv_path is not None
+            and Path(warmup_csv_path).resolve() == Path(official_csv_path).resolve()
+        ):
+            raise ValueError("Official and warm-up telemetry must use separate CSV files")
+        if self._experiment_session is not None:
+            self._experiment_session.close()
+        official_writer = TelemetryCsvWriter(official_csv_path)
+        warmup_writer: TelemetryCsvWriter | None = None
+        try:
+            if warmup_csv_path is not None:
+                warmup_writer = TelemetryCsvWriter(warmup_csv_path)
+            session = RunnerSession(
+                self._config,
+                recognizer=recognizer,
+                mobilenet_checkpoint=mobilenet_checkpoint,
+                official_writer=official_writer,
+                warmup_writer=warmup_writer,
+            )
+        except Exception:
+            official_writer.close()
+            if warmup_writer is not None:
+                warmup_writer.close()
+            raise
+        self.set_experiment_session(session)
+        return session
+
+    def set_experiment_session(self, session: RunnerSession | None) -> None:
+        """Attach a session; the runner never chooses or regenerates schedule data itself."""
+        if self._experiment_session is not None and self._experiment_session is not session:
+            self._experiment_session.close()
+        self._experiment_session = session
+        self.experiment_runner_widget.set_session(session)
+        self._update_mechanism_controls()
+
+    def _runner_block_active(self) -> bool:
+        return self._experiment_session is not None and self._experiment_session.state not in (
+            RunnerState.SETUP,
+            RunnerState.FINISHED,
+        )
+
+    def _update_mechanism_controls(self) -> None:
+        enabled = not self._runner_block_active()
+        for button in self._mechanism_buttons.values():
+            button.setEnabled(enabled)
+
+    def _on_runner_state_changed(self, state: RunnerViewState) -> None:
+        self.experiment_runner_widget.set_view_state(state)
+        session = self._experiment_session
+        if session is None:
+            return
+        if state.state is RunnerState.PRE_BLOCK and session.schedule is not None:
+            block = session.schedule.blocks[state.block_index - 1]
+            mechanism_id = DemoMechanismId(block.mechanism)
+            if self._interaction_mechanism is not None:
+                self._interaction_mechanism.reset()
+            self._dwell_buttons.reset()
+            self._reset_hand_pose()
+            self.set_interaction_mechanism(self._create_mechanism(mechanism_id))
+            self.mechanism_changed.emit(mechanism_id)
+        self._update_mechanism_controls()
+
+    def _tick_runner(self) -> None:
+        session = self._experiment_session
+        if session is None or self._app_mode is not AppMode.EXPERIMENT_RUNNER:
+            return
+        previous = session.state
+        state = session.tick()
+        self.experiment_runner_widget.set_view_state(state)
+        if state.state is not previous:
+            self._on_runner_state_changed(state)
+
+    def _runner_rewrite(self) -> None:
+        session = self._experiment_session
+        if session is None or session.state not in (
+            RunnerState.WARM_UP,
+            RunnerState.FORMAL_CODES,
+        ):
+            return
+        snapshot = self._interaction_snapshot
+        active_stroke = (
+            Stroke(points=tuple(snapshot.active_stroke))
+            if snapshot is not None and snapshot.active_stroke
+            else None
+        )
+        state = session.rewrite_current(active_stroke=active_stroke)
+        if self._interaction_mechanism is not None:
+            self._interaction_mechanism.clear()
+        self._publish_interaction_snapshot(None)
+        self.experiment_runner_widget.set_view_state(state)
+
+    def _runner_backspace(self) -> None:
+        session = self._experiment_session
+        if (
+            session is None
+            or self._interaction_mechanism is None
+            or session.state not in (RunnerState.WARM_UP, RunnerState.FORMAL_CODES)
+            or session.awaiting_rewrite
+        ):
+            return
+        snapshot = self._interaction_snapshot
+        active_stroke = (
+            Stroke(points=tuple(snapshot.active_stroke))
+            if snapshot is not None and snapshot.active_stroke
+            else None
+        )
+        removed = self._interaction_mechanism.undo_last_stroke()
+        session.record_backspace(removed=removed, active_stroke=active_stroke)
+        if removed:
+            self._refresh_snapshot_after_undo()
+
+    def _runner_snapshot(self, snapshot: InteractionSnapshot) -> None:
+        session = self._experiment_session
+        if session is None or self._app_mode is not AppMode.EXPERIMENT_RUNNER:
+            return
+        session.on_interaction_snapshot(snapshot, timestamp_s=self._tracking_timestamp())
+        if snapshot.committed_sample is not None:
+            state = session.on_committed_sample(
+                snapshot.committed_sample,
+                timestamp_s=self._tracking_timestamp(),
+            )
+            if not state.awaiting_rewrite and self._interaction_mechanism is not None:
+                self._interaction_mechanism.clear()
+                self._publish_interaction_snapshot(None)
+            self.experiment_runner_widget.set_view_state(state)
+            self._update_mechanism_controls()
+
+    def _tracking_timestamp(self) -> float | None:
+        return None if self._tracking_result is None else self._tracking_result.timestamp
+
     def set_app_mode(self, mode: AppMode) -> None:
-        """Switch between Demo Mode and Data Collector Mode cleanly."""
+        """Switch between Demo, Data Collector, and Experiment Runner cleanly."""
         for btn, target in (
             (self.demo_mode_button, AppMode.DEMO),
             (self.collector_mode_button, AppMode.DATA_COLLECTOR),
+            (self.experiment_mode_button, AppMode.EXPERIMENT_RUNNER),
         ):
             blocker = QSignalBlocker(btn)
             btn.setChecked(mode is target)
@@ -698,14 +871,26 @@ class MainWindow(QMainWindow):
             DwellButtonState(regions=self._dwell_buttons.regions)
         )
         self._mode_stack.setCurrentWidget(
-            self._demo_scroll if mode is AppMode.DEMO else self._collector_panel
+            {
+                AppMode.DEMO: self._demo_scroll,
+                AppMode.DATA_COLLECTOR: self._collector_panel,
+                AppMode.EXPERIMENT_RUNNER: self._experiment_panel,
+            }[mode]
         )
         self._output_bar_widget.setVisible(mode is AppMode.DEMO)
+        self._backspace_shortcut.setEnabled(mode is not AppMode.EXPERIMENT_RUNNER)
         self.setWindowTitle(
-            "AirWriting — Demo Mode (Trạm tra cứu & Cơ chế M1/M2/M3)"
-            if mode is AppMode.DEMO
-            else "AirWriting — Data Collector Mode (Thu thập quỹ đạo JSON)"
+            {
+                AppMode.DEMO: "AirWriting — Demo Mode (Trạm tra cứu & Cơ chế M1/M2/M3)",
+                AppMode.DATA_COLLECTOR: "AirWriting — Data Collector Mode (Thu thập quỹ đạo JSON)",
+                AppMode.EXPERIMENT_RUNNER: "AirWriting — Experiment Runner",
+            }[mode]
         )
+        if mode is AppMode.EXPERIMENT_RUNNER:
+            self._runner_timer.start()
+        else:
+            self._runner_timer.stop()
+        self._update_mechanism_controls()
         self.app_mode_changed.emit(mode)
 
     def _create_mechanism(self, mechanism_id: DemoMechanismId) -> InteractionMechanism:
@@ -717,6 +902,10 @@ class MainWindow(QMainWindow):
 
     def select_mechanism(self, mechanism_id: DemoMechanismId) -> InteractionMechanism:
         """Hot-swap between M1, M2, and M3 cleanly, resetting strokes & updating the guide."""
+        if self._runner_block_active():
+            if self._interaction_mechanism is not None:
+                return self._interaction_mechanism
+            return self._create_mechanism(mechanism_id)
         if self._interaction_mechanism is not None:
             self._interaction_mechanism.reset()
         self._dwell_buttons.reset()
@@ -810,6 +999,8 @@ class MainWindow(QMainWindow):
             self._last_interaction_state = snapshot.state
             self._interaction_snapshot = snapshot
         self._camera_view.set_interaction_snapshot(snapshot)
+        if snapshot is not None:
+            self._runner_snapshot(snapshot)
 
     def set_handedness(self, handedness: Handedness) -> None:
         """Update dominant writing hand immediately and emit `handedness_changed`."""
@@ -986,10 +1177,17 @@ class MainWindow(QMainWindow):
         if self._interaction_mechanism is None:
             return None
 
+        runner_ink_enabled = self._app_mode is not AppMode.EXPERIMENT_RUNNER or (
+            self._experiment_session is not None
+            and self._experiment_session.state in (RunnerState.WARM_UP, RunnerState.FORMAL_CODES)
+            and not self._experiment_session.awaiting_rewrite
+        )
         snapshot = self._interaction_mechanism.update(
             result,
             timestamp_s=result.timestamp,
-            suppress_ink=dwell_state.suppress_ink or top3_suppress or lab_suppress,
+            suppress_ink=(
+                dwell_state.suppress_ink or top3_suppress or lab_suppress or not runner_ink_enabled
+            ),
         )
         if snapshot.state is InteractionState.INKING and self._can_replace_last_char:
             self._invalidate_last_replacement()
@@ -1143,6 +1341,15 @@ class MainWindow(QMainWindow):
         if self._handle_mode_key(event.key()):
             event.accept()
             return
+        if self._app_mode is AppMode.EXPERIMENT_RUNNER:
+            if event.key() == Qt.Key.Key_Backspace:
+                self._runner_backspace()
+                event.accept()
+                return
+            if event.key() == Qt.Key.Key_R:
+                self._runner_rewrite()
+                event.accept()
+                return
         if isinstance(self._interaction_mechanism, M3SpacebarMechanism):
             if event.key() == Qt.Key.Key_Space:
                 self._interaction_mechanism.on_space_pressed()
@@ -1184,6 +1391,14 @@ class MainWindow(QMainWindow):
             ):
                 event.accept()
                 return True
+            if (
+                self._app_mode is AppMode.EXPERIMENT_RUNNER
+                and event.type() is QEvent.Type.KeyPress
+                and not event.isAutoRepeat()
+                and event.key() in (Qt.Key.Key_Backspace, Qt.Key.Key_R)
+            ):
+                self.keyPressEvent(event)
+                return True
             if isinstance(self._interaction_mechanism, M3SpacebarMechanism):
                 if event.isAutoRepeat():
                     event.accept()
@@ -1208,5 +1423,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent | None) -> None:
         self._feedback_timer.stop()
+        self._runner_timer.stop()
         self.stop_camera()
+        if self._experiment_session is not None:
+            self._experiment_session.close()
         super().closeEvent(event)
