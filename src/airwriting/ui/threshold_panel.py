@@ -37,6 +37,15 @@ class DemoMechanismId(StrEnum):
         }
         return labels[self]
 
+    @property
+    def short_label(self) -> str:
+        labels = {
+            DemoMechanismId.M1: "M1 Dwell",
+            DemoMechanismId.M2: "M2 Cử chỉ",
+            DemoMechanismId.M3: "M3 Space",
+        }
+        return labels[self]
+
 
 @dataclass(frozen=True)
 class MechanismGuide:
@@ -47,6 +56,7 @@ class MechanismGuide:
     pen_down: str
     pen_up: str
     commit: str
+    single_line_hint: str = ""
 
     def formatted_summary(self) -> str:
         """Render a readable multi-line instruction card in Vietnamese."""
@@ -57,6 +67,12 @@ class MechanismGuide:
             f"• Chốt ký tự: {self.commit}"
         )
 
+    def compact_hint(self) -> str:
+        """Render a 1-line compact gesture hint suitable for the minimal Demo header."""
+        if self.single_line_hint:
+            return self.single_line_hint
+        return f"{self.pen_down} • {self.pen_up} • {self.commit}"
+
 
 _MECHANISM_GUIDES: dict[DemoMechanismId, MechanismGuide] = {
     DemoMechanismId.M1: MechanismGuide(
@@ -65,6 +81,7 @@ _MECHANISM_GUIDES: dict[DemoMechanismId, MechanismGuide] = {
         pen_down="Giữ đầu ngón trỏ ổn định ~0.45s trong vòng nạp.",
         pen_up="Dừng đầu ngón ~0.45s ở cuối nét để nhấc bút.",
         commit="Chờ hết timeout (~1.1s) hoặc hạ tay ra ngoài Active ROI.",
+        single_line_hint="Giữ yên ~0.45s viết/nhấc bút • Chờ ~1.10s hoặc rời ROI để chốt",
     ),
     DemoMechanismId.M2: MechanismGuide(
         mechanism_id=DemoMechanismId.M2,
@@ -72,6 +89,7 @@ _MECHANISM_GUIDES: dict[DemoMechanismId, MechanismGuide] = {
         pen_down="Giơ 1 ngón trỏ (gập ngón giữa, áp út, út).",
         pen_up="Giơ 2 ngón (trỏ + giữa) để nhấc bút và di chuyển.",
         commit="Xòe cả 5 ngón tay giữ ~0.25s để chốt ký tự.",
+        single_line_hint="1 ngón viết • 2 ngón nhấc bút • Xòe 5 ngón ~0.25s để chốt",
     ),
     DemoMechanismId.M3: MechanismGuide(
         mechanism_id=DemoMechanismId.M3,
@@ -79,6 +97,7 @@ _MECHANISM_GUIDES: dict[DemoMechanismId, MechanismGuide] = {
         pen_down="Nhấn và giữ phím Space khi đầu ngón trỏ nằm trong ROI.",
         pen_up="Nhả phím Space để nhấc bút và chuyển sang nét tiếp theo.",
         commit="Nhấn phím Enter (hoặc chờ timeout nếu đã bật).",
+        single_line_hint="Giữ Space viết • Nhả phím nhấc bút • Enter chốt chữ",
     ),
 }
 
@@ -100,6 +119,10 @@ def get_mechanism_guide(
             commit=(
                 f"Chờ hết timeout (~{m1.commit_timeout_s:.2f}s) hoặc hạ tay ra ngoài Active ROI."
             ),
+            single_line_hint=(
+                f"Giữ yên ~{m1.dwell_start_s:.2f}s viết/nhấc bút • "
+                f"Chờ ~{m1.commit_timeout_s:.2f}s hoặc rời ROI để chốt"
+            ),
         )
     if mechanism_id is DemoMechanismId.M2:
         m2 = config.m2_gesture
@@ -109,6 +132,9 @@ def get_mechanism_guide(
             pen_down="Giơ 1 ngón trỏ (gập ngón giữa, áp út, út).",
             pen_up="Giơ 2 ngón (trỏ + giữa) để nhấc bút và di chuyển.",
             commit=f"Xòe cả 5 ngón tay giữ ~{m2.commit_hold_s:.2f}s để chốt ký tự.",
+            single_line_hint=(
+                f"1 ngón viết • 2 ngón nhấc bút • Xòe 5 ngón ~{m2.commit_hold_s:.2f}s để chốt"
+            ),
         )
     return _MECHANISM_GUIDES[DemoMechanismId.M3]
 

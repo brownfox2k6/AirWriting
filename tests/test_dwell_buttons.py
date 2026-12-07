@@ -25,13 +25,16 @@ def test_dwell_buttons_module_is_pure_python_without_pyqt6() -> None:
     assert not any(getattr(val, "__module__", "").startswith("PyQt6") for val in vars(mod).values())
 
 
-def test_default_dwell_buttons_define_undo_clear_copy_in_top_strip() -> None:
+def test_default_dwell_buttons_define_undo_backspace_clear_all_in_top_strip() -> None:
     buttons = default_dwell_buttons()
     assert [b.button_id for b in buttons] == [
         DwellButtonId.UNDO,
-        DwellButtonId.CLEAR,
-        DwellButtonId.COPY,
+        DwellButtonId.BACKSPACE,
+        DwellButtonId.CLEAR_ALL,
     ]
+    assert buttons[0].label == "Undo 1 nét"
+    assert buttons[1].label == "Xóa ký tự"
+    assert buttons[2].label == "Xóa mã"
     # All sit cleanly in the top strip (above y=0.16) and do not overlap horizontally
     for idx, btn in enumerate(buttons):
         assert 0.0 <= btn.x_min < btn.x_max <= 1.0
@@ -65,7 +68,7 @@ def test_dwell_button_region_rejects_invalid_bounds(
 
 @pytest.mark.parametrize(
     "target_id",
-    [DwellButtonId.UNDO, DwellButtonId.CLEAR, DwellButtonId.COPY],
+    [DwellButtonId.UNDO, DwellButtonId.BACKSPACE, DwellButtonId.CLEAR_ALL],
 )
 def test_dwell_controller_charges_progress_zero_to_one_and_triggers_each_button(
     target_id: DwellButtonId,
@@ -134,11 +137,11 @@ def test_leaving_button_early_or_switching_buttons_resets_progress() -> None:
     assert canceled.progress == pytest.approx(0.0)
     assert canceled.triggered_id is None
 
-    # Moving directly from Undo (0.3s) to Clear starts Clear fresh at 0.0
+    # Moving directly from Undo (0.3s) to Backspace starts Backspace fresh at 0.0
     controller.update(undo_pt, timestamp_s=1.00)
     controller.update(undo_pt, timestamp_s=1.30)
     switched = controller.update(clear_pt, timestamp_s=1.35)
-    assert switched.hovered_id == DwellButtonId.CLEAR
+    assert switched.hovered_id == DwellButtonId.BACKSPACE
     assert switched.progress == pytest.approx(0.0)
     assert switched.triggered_id is None
 

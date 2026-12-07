@@ -49,6 +49,15 @@ def test_get_mechanism_guide_exposes_distinct_vietnamese_instructions() -> None:
     m2_custom = get_mechanism_guide(DemoMechanismId.M2, config=custom)
     assert "0.40s" in m2_custom.commit
 
+    # Single-line compact hint reflects active thresholds without newlines
+    for mech_id, guide in guides.items():
+        hint = guide.compact_hint()
+        assert "\n" not in hint
+        assert len(hint) <= 95
+        assert mech_id.short_label
+    assert "0.30s" in m1_custom.compact_hint()
+    assert "0.40s" in m2_custom.compact_hint()
+
 
 def test_build_tuned_config_updates_only_tuned_sections_and_preserves_eval_scope() -> None:
     base = load_config()

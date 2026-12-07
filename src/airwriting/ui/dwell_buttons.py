@@ -22,6 +22,8 @@ class DwellButtonId(StrEnum):
     """Canonical identifiers for the touchless Demo Mode top-edge dwell buttons."""
 
     UNDO = "undo"
+    BACKSPACE = "backspace"
+    CLEAR_ALL = "clear_all"
     CLEAR = "clear"
     COPY = "copy"
 
@@ -56,7 +58,7 @@ class DwellButtonRegion:
 
 
 def default_dwell_buttons() -> tuple[DwellButtonRegion, ...]:
-    """Return the default 3 top-edge Demo Mode dwell buttons (Undo, Clear, Copy)."""
+    """Return the default 3 top-edge Demo Mode dwell buttons (Undo, Backspace, Clear All)."""
     return (
         DwellButtonRegion(
             button_id=DwellButtonId.UNDO,
@@ -67,16 +69,16 @@ def default_dwell_buttons() -> tuple[DwellButtonRegion, ...]:
             y_max=0.13,
         ),
         DwellButtonRegion(
-            button_id=DwellButtonId.CLEAR,
-            label="Clear chữ",
+            button_id=DwellButtonId.BACKSPACE,
+            label="Xóa ký tự",
             x_min=0.36,
             y_min=0.02,
             x_max=0.64,
             y_max=0.13,
         ),
         DwellButtonRegion(
-            button_id=DwellButtonId.COPY,
-            label="Copy chuỗi",
+            button_id=DwellButtonId.CLEAR_ALL,
+            label="Xóa mã",
             x_min=0.68,
             y_min=0.02,
             x_max=0.96,

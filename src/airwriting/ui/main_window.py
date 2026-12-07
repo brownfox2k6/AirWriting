@@ -13,7 +13,6 @@ from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QFrame,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -66,7 +65,6 @@ from airwriting.ui.lab_lookup import (
     LabLookupPanel,
     LabSampleRecord,
 )
-from airwriting.ui.prediction_panel import PredictionPanel
 from airwriting.ui.threshold_panel import DemoMechanismId, ThresholdPanel, get_mechanism_guide
 from airwriting.ui.xai_panel import XAIExplainPanel
 
@@ -164,7 +162,10 @@ class MainWindow(QMainWindow):
             recognizer_factory if recognizer_factory is not None else create_recognizer
         )
         self._last_predictions: tuple[Prediction, ...] = ()
+        self._selected_prediction_index: int | None = None
+        self._is_low_confidence: bool = False
         self._can_replace_last_char: bool = False
+        self._facilitator_drawer_open: bool = False
         self._text_buffer = OutputTextBuffer()
         self._feedback_message = ""
         self._handedness = Handedness.RIGHT
@@ -220,28 +221,32 @@ class MainWindow(QMainWindow):
         self._update_audio_toggle_label(self._earcon_player.enabled)
         self.audio_toggle_button.toggled.connect(self._set_audio_enabled)
 
-        # Demo Mode output text buffer bar & fallback click/keyboard controls
-        self._output_label = QLabel("Chuỗi:", parent=self)
-        self.output_text_display = QLineEdit(parent=self)
-        self.output_text_display.setReadOnly(True)
-        self.output_text_display.setPlaceholderText("Các ký tự đã commit sẽ hiện ở đây...")
+        # Minimal Demo Mode header controls & Facilitator Drawer toggle
+        self._station_title_label = QLabel("Trạm tra cứu Lab", parent=self)
+        title_font = self._station_title_label.font()
+        title_font.setPointSize(11)
+        title_font.setBold(True)
+        self._station_title_label.setFont(title_font)
 
-        self.undo_stroke_button = QPushButton("Undo 1 nét", parent=self)
-        self.undo_stroke_button.clicked.connect(self.undo_last_stroke)
+        self.mechanism_badge_label = QLabel("", parent=self)
+        self.mechanism_badge_label.setStyleSheet(
+            "background-color: #1e293b; color: #e2e8f0; border: 1px solid #334155; "
+            "border-radius: 10px; padding: 2px 8px; font-weight: bold;"
+        )
+        self.compact_hint_label = QLabel("", parent=self)
+        compact_font = self.compact_hint_label.font()
+        compact_font.setPointSize(max(9, compact_font.pointSize() - 1))
+        self.compact_hint_label.setFont(compact_font)
 
-        self.clear_canvas_button = QPushButton("Clear chữ", parent=self)
-        self.clear_canvas_button.clicked.connect(self.clear_canvas)
-
-        self.backspace_button = QPushButton("Backspace", parent=self)
-        self.backspace_button.clicked.connect(self.backspace_character)
-
-        self.clear_text_button = QPushButton("Xóa chuỗi", parent=self)
-        self.clear_text_button.clicked.connect(self.clear_output_text)
-
-        self.copy_button = QPushButton("Copy", parent=self)
-        self.copy_button.clicked.connect(self.copy_text_to_clipboard)
+        self.facilitator_drawer_button = QPushButton("⚙ Điều phối viên", parent=self)
+        self.facilitator_drawer_button.setCheckable(True)
+        self.facilitator_drawer_button.setChecked(False)
+        self.facilitator_drawer_button.setToolTip("Mở/đóng công cụ điều phối viên (Ctrl+,)")
+        self.facilitator_drawer_button.toggled.connect(self.set_facilitator_drawer_visible)
 
         self._feedback_label = QLabel("", parent=self)
+        self._feedback_label.setWordWrap(True)
+        self._feedback_label.setStyleSheet("color: #94a3b8;")
         self._feedback_timer = QTimer(self)
         self._feedback_timer.setSingleShot(True)
         self._feedback_timer.timeout.connect(self._clear_feedback)
@@ -274,15 +279,21 @@ class MainWindow(QMainWindow):
         self.settings_toggle_button.setChecked(False)
         self.settings_toggle_button.toggled.connect(self._set_threshold_panel_visible)
 
-        self.lab_lookup_panel = LabLookupPanel(self._lab_catalog, parent=self)
+        self.lab_lookup_panel = LabLookupPanel(
+            self._lab_catalog,
+            touchless_only=True,
+            parent=self,
+        )
         self.lab_lookup_panel.suggestion_selected.connect(self.select_lab_suggestion)
         self.lab_lookup_panel.new_lookup_requested.connect(self.start_new_lab_lookup)
 
-        self.prediction_panel = PredictionPanel(
-            confidence_threshold=config.recognition.confidence_threshold,
-            parent=self,
+        self.low_confidence_banner = QLabel("", parent=self)
+        self.low_confidence_banner.setWordWrap(True)
+        self.low_confidence_banner.setStyleSheet(
+            "background-color: #451a03; color: #fde68a; border: 1px solid #f59e0b; "
+            "border-radius: 6px; padding: 6px 8px; font-weight: bold;"
         )
-        self.prediction_panel.candidate_rank_selected.connect(self._apply_prediction_replacement)
+        self.low_confidence_banner.setVisible(False)
 
         self.xai_panel = XAIExplainPanel(config=config, parent=self)
 
@@ -340,6 +351,8 @@ class MainWindow(QMainWindow):
 
         self._setup_shortcuts()
         self._build_layout()
+        self._refresh_header_guide()
+        self.set_facilitator_drawer_visible(False)
         for child in self.findChildren(QWidget):
             child.installEventFilter(self)
 
@@ -376,67 +389,88 @@ class MainWindow(QMainWindow):
         self._copy_shortcut = QShortcut(QKeySequence("Ctrl+Shift+C"), self)
         self._copy_shortcut.activated.connect(self.copy_text_to_clipboard)
 
+        self._facilitator_shortcut = QShortcut(QKeySequence("Ctrl+,"), self)
+        self._facilitator_shortcut.activated.connect(self.toggle_facilitator_drawer)
+
     def _build_layout(self) -> None:
         central = QWidget(self)
         root_layout = QVBoxLayout(central)
-        root_layout.setContentsMargins(12, 12, 12, 12)
-        root_layout.setSpacing(10)
+        root_layout.setContentsMargins(12, 10, 12, 10)
+        root_layout.setSpacing(8)
 
-        controls = QHBoxLayout()
-        controls.setSpacing(8)
-        controls.addWidget(self.demo_mode_button)
-        controls.addWidget(self.collector_mode_button)
-        controls.addWidget(self.experiment_mode_button)
-        controls.addWidget(self._handedness_label)
-        controls.addWidget(self.right_hand_button)
-        controls.addWidget(self.left_hand_button)
-        controls.addStretch(1)
-        controls.addWidget(self._tracking_state_label)
-        controls.addWidget(self._pose_label)
-        controls.addWidget(self._fps_label)
-        controls.addWidget(self.audio_toggle_button)
-        controls.addWidget(self.retry_button)
+        # Ultra-slim minimal header visible at all times (only 1 button in Demo Mode)
+        self._minimal_header = QWidget(central)
+        header_row = QHBoxLayout(self._minimal_header)
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(8)
+        header_row.addWidget(self._station_title_label)
+        header_row.addWidget(self.mechanism_badge_label)
+        header_row.addWidget(self.compact_hint_label, stretch=1)
+        header_row.addWidget(self._tracking_state_label)
+        header_row.addWidget(self._fps_label)
+        header_row.addWidget(self.facilitator_drawer_button)
 
-        self._output_bar_widget = QWidget(central)
-        output_bar = QHBoxLayout(self._output_bar_widget)
-        output_bar.setContentsMargins(0, 0, 0, 0)
-        output_bar.setSpacing(8)
-        output_bar.addWidget(self._output_label)
-        output_bar.addWidget(self.output_text_display, stretch=1)
-        output_bar.addWidget(self.undo_stroke_button)
-        output_bar.addWidget(self.clear_canvas_button)
-        output_bar.addWidget(self.backspace_button)
-        output_bar.addWidget(self.clear_text_button)
-        output_bar.addWidget(self.copy_button)
-        output_bar.addWidget(self._feedback_label)
+        # Collapsible Facilitator Drawer (hidden by default in Demo Mode)
+        self._facilitator_drawer = QFrame(central)
+        self._facilitator_drawer.setFrameShape(QFrame.Shape.StyledPanel)
+        self._facilitator_drawer.setStyleSheet(
+            "QFrame#facilitatorDrawer { background-color: #f1f5f9; border: 1px solid #cbd5e1; "
+            "border-radius: 6px; } "
+            "QFrame#facilitatorDrawer QLabel, "
+            "QFrame#facilitatorDrawer QCheckBox, "
+            "QFrame#facilitatorDrawer QGroupBox, "
+            "QFrame#facilitatorDrawer QGroupBox::title "
+            "{ color: #0f172a; background: transparent; }"
+        )
+        self._facilitator_drawer.setObjectName("facilitatorDrawer")
+        drawer_layout = QVBoxLayout(self._facilitator_drawer)
+        drawer_layout.setContentsMargins(10, 8, 10, 8)
+        drawer_layout.setSpacing(8)
+
+        drawer_row_1 = QHBoxLayout()
+        drawer_row_1.setSpacing(8)
+        drawer_row_1.addWidget(self.demo_mode_button)
+        drawer_row_1.addWidget(self.collector_mode_button)
+        drawer_row_1.addWidget(self.experiment_mode_button)
+        drawer_row_1.addWidget(self._handedness_label)
+        drawer_row_1.addWidget(self.right_hand_button)
+        drawer_row_1.addWidget(self.left_hand_button)
+        drawer_row_1.addStretch(1)
+        drawer_row_1.addWidget(self._pose_label)
+        drawer_row_1.addWidget(self.audio_toggle_button)
+        drawer_row_1.addWidget(self.retry_button)
+
+        drawer_row_2 = QHBoxLayout()
+        drawer_row_2.setSpacing(8)
+        mech_label = QLabel("Cơ chế:", parent=self._facilitator_drawer)
+        drawer_row_2.addWidget(mech_label)
+        drawer_row_2.addWidget(self.m1_button)
+        drawer_row_2.addWidget(self.m2_button)
+        drawer_row_2.addWidget(self.m3_button)
+        drawer_row_2.addWidget(self.settings_toggle_button)
+        drawer_row_2.addStretch(1)
+
+        drawer_layout.addLayout(drawer_row_1)
+        drawer_layout.addLayout(drawer_row_2)
+        drawer_layout.addWidget(self.instruction_body_label)
+        drawer_layout.addWidget(self.threshold_panel)
 
         sidebar = QWidget(self)
-        sidebar.setMinimumWidth(300)
-        sidebar.setMaximumWidth(370)
+        sidebar.setMinimumWidth(276)
+        sidebar.setMaximumWidth(296)
+        self._sidebar = sidebar
         sidebar_layout = QVBoxLayout(sidebar)
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
-        sidebar_layout.setSpacing(10)
-
-        switcher_group = QGroupBox("Cơ chế tương tác", parent=sidebar)
-        switcher_row = QHBoxLayout(switcher_group)
-        switcher_row.setSpacing(6)
-        switcher_row.addWidget(self.m1_button)
-        switcher_row.addWidget(self.m2_button)
-        switcher_row.addWidget(self.m3_button)
+        sidebar_layout.setSpacing(8)
 
         self._demo_panel = QWidget(sidebar)
         demo_layout = QVBoxLayout(self._demo_panel)
         demo_layout.setContentsMargins(0, 0, 0, 0)
-        demo_layout.setSpacing(10)
-        guide_group = QGroupBox("Hướng dẫn thao tác nhanh", parent=self._demo_panel)
-        guide_layout = QVBoxLayout(guide_group)
-        guide_layout.addWidget(self.instruction_body_label)
+        demo_layout.setSpacing(8)
         demo_layout.addWidget(self.lab_lookup_panel)
-        demo_layout.addWidget(self.prediction_panel)
+        demo_layout.addWidget(self.low_confidence_banner)
         demo_layout.addWidget(self.xai_panel)
-        demo_layout.addWidget(guide_group)
-        demo_layout.addWidget(self.settings_toggle_button)
-        demo_layout.addWidget(self.threshold_panel)
+        demo_layout.addWidget(self._feedback_label)
         demo_layout.addStretch(1)
 
         self._collector_panel = QWidget(sidebar)
@@ -467,7 +501,6 @@ class MainWindow(QMainWindow):
         self._mode_stack.addWidget(self._collector_panel)
         self._mode_stack.addWidget(self._experiment_scroll)
 
-        sidebar_layout.addWidget(switcher_group)
         sidebar_layout.addWidget(self._mode_stack, stretch=1)
         self._sidebar_layout = sidebar_layout
 
@@ -476,8 +509,8 @@ class MainWindow(QMainWindow):
         body.addWidget(self._camera_view, stretch=1)
         body.addWidget(sidebar)
 
-        root_layout.addLayout(controls)
-        root_layout.addWidget(self._output_bar_widget)
+        root_layout.addWidget(self._minimal_header)
+        root_layout.addWidget(self._facilitator_drawer)
         root_layout.addLayout(body, stretch=1)
         self.setCentralWidget(central)
 
@@ -565,6 +598,47 @@ class MainWindow(QMainWindow):
     def lab_dwell_controller(self) -> LabLookupDwellController:
         return self._lab_dwell
 
+    @property
+    def is_facilitator_drawer_open(self) -> bool:
+        """Whether the collapsible Facilitator Drawer is currently expanded."""
+        return self._facilitator_drawer_open
+
+    @property
+    def selected_prediction_index(self) -> int | None:
+        return self._selected_prediction_index
+
+    @property
+    def is_low_confidence(self) -> bool:
+        return self._is_low_confidence
+
+    @property
+    def can_replace_last_char(self) -> bool:
+        return self._can_replace_last_char
+
+    def set_facilitator_drawer_visible(self, visible: bool) -> None:
+        """Show or hide the Facilitator Drawer containing mode/mechanism/threshold controls."""
+        expanded = bool(visible)
+        self._facilitator_drawer_open = expanded
+        self._facilitator_drawer.setVisible(expanded)
+        blocker = QSignalBlocker(self.facilitator_drawer_button)
+        self.facilitator_drawer_button.setChecked(expanded)
+        del blocker
+        self.facilitator_drawer_button.setText(
+            "⚙ Thu gọn điều phối" if expanded else "⚙ Điều phối viên"
+        )
+
+    def toggle_facilitator_drawer(self) -> None:
+        """Toggle the collapsible Facilitator Drawer."""
+        self.set_facilitator_drawer_visible(not self._facilitator_drawer_open)
+
+    def _refresh_header_guide(self) -> None:
+        guide = get_mechanism_guide(self._active_mechanism_id, config=self._config)
+        self.instruction_body_label.setText(guide.formatted_summary())
+        self.compact_hint_label.setText(guide.compact_hint())
+        self.mechanism_badge_label.setText(
+            f"{self._active_mechanism_id.short_label} • Tay {self._handedness.display_label}"
+        )
+
     def _sync_lab_lookup(
         self,
         text: str,
@@ -631,12 +705,12 @@ class MainWindow(QMainWindow):
         self._invalidate_last_replacement()
         if not self._text_buffer.is_empty:
             self._text_buffer.clear()
-            self.output_text_display.setText("")
             self._sync_lab_lookup("", emit_found=False, preserve_dwell_guard=preserve_dwell_guard)
             self.text_changed.emit("")
         else:
             self._sync_lab_lookup("", emit_found=False, preserve_dwell_guard=preserve_dwell_guard)
         self._clear_canvas_strokes()
+        self.xai_panel.clear()
         self._show_feedback("Sẵn sàng tra mã mới")
 
     def set_recognizer(self, recognizer: Recognizer | None) -> None:
@@ -654,9 +728,25 @@ class MainWindow(QMainWindow):
             return None
         return self._recognizer
 
+    def _refresh_low_confidence_banner(self) -> None:
+        threshold_pct = self._config.recognition.confidence_threshold * 100.0
+        self._is_low_confidence = (
+            bool(self._last_predictions) and self._last_predictions[0].confidence < threshold_pct
+        )
+        if self._can_replace_last_char and self._is_low_confidence:
+            top1 = self._last_predictions[0]
+            self.low_confidence_banner.setText(
+                f"Độ tin cậy thấp ({top1.label}: {top1.confidence:.0f}% < {threshold_pct:.0f}%) — "
+                "giữ tay 0.5s ở Top-2/Top-3 đáy camera (hoặc phím 1/2/3)."
+            )
+            self.low_confidence_banner.setVisible(True)
+        else:
+            self.low_confidence_banner.setVisible(False)
+
     def _invalidate_last_replacement(self) -> None:
         self._can_replace_last_char = False
-        self.prediction_panel.set_can_replace(False)
+        self._selected_prediction_index = None
+        self._refresh_low_confidence_banner()
         self._top3_dwell.clear()
         self._camera_view.set_top3_dwell_state(None)
 
@@ -664,13 +754,15 @@ class MainWindow(QMainWindow):
         """Replace the most recently appended character with candidate ``rank_index`` (0..2)."""
         if not self._can_replace_last_char or not (0 <= rank_index < len(self._last_predictions)):
             return False
-        return self.prediction_panel.select_rank(rank_index) is not None
+        self._apply_prediction_replacement(rank_index)
+        return True
 
     def _apply_prediction_replacement(self, rank_index: int) -> None:
         if not self._can_replace_last_char or not (0 <= rank_index < len(self._last_predictions)):
             return
         chosen = self._last_predictions[rank_index]
         if self._text_buffer.replace_last(chosen.label):
+            self._selected_prediction_index = rank_index
             self._sync_output_text()
             if self._top3_dwell.is_active:
                 self._top3_dwell.set_selected_index(rank_index)
@@ -689,15 +781,12 @@ class MainWindow(QMainWindow):
             return []
 
         self._last_predictions = tuple(predictions)
+        self._selected_prediction_index = 0
         self._can_replace_last_char = True
         self._text_buffer.append(predictions[0].label)
         self._sync_output_text()
+        self._refresh_low_confidence_banner()
 
-        self.prediction_panel.set_predictions(
-            predictions,
-            selected_index=0,
-            can_replace=True,
-        )
         try:
             self.xai_panel.set_comparison(
                 sample,
@@ -709,7 +798,7 @@ class MainWindow(QMainWindow):
         top3_idle = self._top3_dwell.set_candidates(
             [(pred.label, pred.confidence) for pred in predictions],
             selected_index=0,
-            low_confidence=self.prediction_panel.is_low_confidence,
+            low_confidence=self._is_low_confidence,
         )
         self._camera_view.set_top3_dwell_state(top3_idle)
         self.predictions_ready.emit(list(predictions))
@@ -949,12 +1038,13 @@ class MainWindow(QMainWindow):
         self.lab_lookup_panel.set_dwell_progress(None, 0.0)
         if mode is AppMode.DEMO:
             self._sync_lab_lookup(self.output_text, emit_found=False)
+            self._camera_view.set_dwell_button_state(
+                DwellButtonState(regions=self._dwell_buttons.regions)
+            )
         else:
             self._lab_dwell.clear()
             self._camera_view.set_lab_dwell_state(None)
-        self._camera_view.set_dwell_button_state(
-            DwellButtonState(regions=self._dwell_buttons.regions)
-        )
+            self._camera_view.set_dwell_button_state(None)
         self._mode_stack.setCurrentWidget(
             {
                 AppMode.DEMO: self._demo_scroll,
@@ -962,7 +1052,18 @@ class MainWindow(QMainWindow):
                 AppMode.EXPERIMENT_RUNNER: self._experiment_scroll,
             }[mode]
         )
-        self._output_bar_widget.setVisible(mode is AppMode.DEMO)
+        if mode is AppMode.DEMO:
+            self._sidebar.setMinimumWidth(276)
+            self._sidebar.setMaximumWidth(296)
+            self.set_facilitator_drawer_visible(False)
+            self._station_title_label.setText("Trạm tra cứu Lab")
+        else:
+            self._sidebar.setMinimumWidth(300)
+            self._sidebar.setMaximumWidth(370)
+            self.set_facilitator_drawer_visible(True)
+            self._station_title_label.setText(
+                "Thu thập dữ liệu" if mode is AppMode.DATA_COLLECTOR else "Experiment Runner"
+            )
         non_runner = mode is not AppMode.EXPERIMENT_RUNNER
         self._undo_shortcut.setEnabled(non_runner)
         self._clear_shortcut.setEnabled(non_runner)
@@ -1022,10 +1123,10 @@ class MainWindow(QMainWindow):
             (M1DwellMechanism, M2GestureMechanism, M3SpacebarMechanism),
         ):
             self._interaction_mechanism.update_config(config)
-        self.prediction_panel.set_confidence_threshold(config.recognition.confidence_threshold)
+        self._refresh_low_confidence_banner()
         if self._top3_dwell.is_active:
             self._camera_view.set_top3_dwell_state(
-                self._top3_dwell.set_low_confidence(self.prediction_panel.is_low_confidence)
+                self._top3_dwell.set_low_confidence(self._is_low_confidence)
             )
         if (
             config.recognition.active_model != previous_model
@@ -1035,9 +1136,7 @@ class MainWindow(QMainWindow):
         self.threshold_panel.set_config(config)
         self.xai_panel.set_config(config)
         self.data_collector_widget.set_config(config)
-        self.instruction_body_label.setText(
-            get_mechanism_guide(self._active_mechanism_id, config=config).formatted_summary()
-        )
+        self._refresh_header_guide()
         self.config_changed.emit(config)
 
     def save_current_config(self, path: Path | str | None = None) -> Path:
@@ -1063,11 +1162,7 @@ class MainWindow(QMainWindow):
                 blocker = QSignalBlocker(button)
                 button.setChecked(mid is self._active_mechanism_id)
                 del blocker
-            self.instruction_body_label.setText(
-                get_mechanism_guide(
-                    self._active_mechanism_id, config=self._config
-                ).formatted_summary()
-            )
+            self._refresh_header_guide()
         self._publish_interaction_snapshot(None)
 
     def _update_audio_toggle_label(self, enabled: bool) -> None:
@@ -1098,6 +1193,7 @@ class MainWindow(QMainWindow):
             return
         self._handedness = handedness
         self._handedness_label.setText(f"Tay thuận: {handedness.display_label}")
+        self._refresh_header_guide()
         if self._tracker is not None:
             self._tracker.set_dominant_hand(handedness)
         self._reset_hand_pose()
@@ -1156,9 +1252,28 @@ class MainWindow(QMainWindow):
         self._show_feedback("Đã sao chép!")
         return text
 
+    def delete_character_or_clear_canvas(self) -> bool:
+        """Clear in-progress canvas strokes if present, else delete last committed character."""
+        snap = self._interaction_snapshot
+        if snap is not None and (snap.active_stroke or snap.completed_strokes):
+            self.clear_canvas()
+            return True
+        removed = self.backspace_character()
+        if removed:
+            self._show_feedback("Đã xóa 1 ký tự")
+        return removed
+
+    def clear_all_input(self) -> None:
+        """Clear all strokes, output text, and lab lookup state."""
+        if self._app_mode is AppMode.DEMO:
+            self.start_new_lab_lookup(preserve_dwell_guard=True)
+            return
+        self._clear_canvas_strokes()
+        self.clear_output_text()
+        self._show_feedback("Đã xóa toàn bộ")
+
     def _sync_output_text(self) -> None:
         text = self._text_buffer.text
-        self.output_text_display.setText(text)
         self._sync_lab_lookup(text)
         self.text_changed.emit(text)
 
@@ -1202,6 +1317,8 @@ class MainWindow(QMainWindow):
     def _handle_dwell_action(self, button_id: str) -> None:
         handlers: dict[str, Callable[[], object]] = {
             DwellButtonId.UNDO: self.undo_last_stroke,
+            DwellButtonId.BACKSPACE: self.delete_character_or_clear_canvas,
+            DwellButtonId.CLEAR_ALL: self.clear_all_input,
             DwellButtonId.CLEAR: self.clear_canvas,
             DwellButtonId.COPY: self.copy_text_to_clipboard,
         }
@@ -1220,27 +1337,20 @@ class MainWindow(QMainWindow):
         self._set_hand_pose(stable_pose)
 
         hover_roi = result.roi_point if result.state is TrackingState.HOVER else None
-        dwell_state = self._dwell_buttons.update(hover_roi, timestamp_s=result.timestamp)
-        self._camera_view.set_dwell_button_state(dwell_state)
+        dwell_suppress = False
+        if self._app_mode is AppMode.DEMO:
+            dwell_state = self._dwell_buttons.update(hover_roi, timestamp_s=result.timestamp)
+            dwell_suppress = dwell_state.suppress_ink
+            self._camera_view.set_dwell_button_state(dwell_state)
 
-        if dwell_state.triggered_id is not None:
-            self._handle_dwell_action(dwell_state.triggered_id)
+            if dwell_state.triggered_id is not None:
+                self._handle_dwell_action(dwell_state.triggered_id)
 
         top3_suppress = False
         if self._app_mode is AppMode.DEMO and self._top3_dwell.is_active:
             top3_state = self._top3_dwell.update(hover_roi, timestamp_s=result.timestamp)
             top3_suppress = top3_state.suppress_ink
             self._camera_view.set_top3_dwell_state(top3_state)
-            hovered_rank = (
-                self._top3_dwell.rank_for_button_id(top3_state.button_state.hovered_id)
-                if top3_state.button_state is not None
-                and top3_state.button_state.hovered_id is not None
-                else None
-            )
-            dwell_progress = (
-                top3_state.button_state.progress if top3_state.button_state is not None else 0.0
-            )
-            self.prediction_panel.set_dwell_progress(hovered_rank, dwell_progress)
             if top3_state.triggered_index is not None:
                 self.select_prediction_rank(top3_state.triggered_index)
 
@@ -1274,7 +1384,7 @@ class MainWindow(QMainWindow):
             result,
             timestamp_s=result.timestamp,
             suppress_ink=(
-                dwell_state.suppress_ink or top3_suppress or lab_suppress or not runner_ink_enabled
+                dwell_suppress or top3_suppress or lab_suppress or not runner_ink_enabled
             ),
         )
         if snapshot.state is InteractionState.INKING and self._can_replace_last_char:
@@ -1311,12 +1421,14 @@ class MainWindow(QMainWindow):
         self._lab_dwell.clear()
         self._camera_view.set_lab_dwell_state(None)
         self.lab_lookup_panel.set_dwell_progress(None, 0.0)
-        self._camera_view.set_dwell_button_state(
-            DwellButtonState(regions=self._dwell_buttons.regions)
-        )
         self._camera_view.set_status_message("Đang kết nối webcam...")
         if self._app_mode is AppMode.DEMO:
+            self._camera_view.set_dwell_button_state(
+                DwellButtonState(regions=self._dwell_buttons.regions)
+            )
             self._sync_lab_lookup(self.output_text, emit_found=False)
+        else:
+            self._camera_view.set_dwell_button_state(None)
 
         tracker: HandTracker | None = None
         if self._hand_detector_factory is not None:
@@ -1416,7 +1528,13 @@ class MainWindow(QMainWindow):
         if self._app_mode is AppMode.DATA_COLLECTOR:
             return self.data_collector_widget.handle_review_key(key)
         if self._app_mode is AppMode.DEMO and self._can_replace_last_char:
-            return self.prediction_panel.handle_shortcut_key(key)
+            rank = {
+                int(Qt.Key.Key_1): 0,
+                int(Qt.Key.Key_2): 1,
+                int(Qt.Key.Key_3): 2,
+            }.get(key)
+            if rank is not None:
+                return self.select_prediction_rank(rank)
         return False
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:

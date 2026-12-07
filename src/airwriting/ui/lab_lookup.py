@@ -15,6 +15,7 @@ from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QFrame,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
     QPushButton,
     QVBoxLayout,
@@ -443,10 +444,12 @@ class LabLookupPanel(QWidget):
         self,
         catalog: LabCatalog | None = None,
         *,
+        touchless_only: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(cast(Any, parent))
         self._catalog: LabCatalog = catalog if catalog is not None else LabCatalog.from_json()
+        self._touchless_only: bool = bool(touchless_only)
         self._current_query: str = ""
         self._suggestions: tuple[LabSampleRecord, ...] = ()
         self._matched_record: LabSampleRecord | None = None
@@ -454,8 +457,25 @@ class LabLookupPanel(QWidget):
         self._hovered_button_id: str | None = None
         self._dwell_progress: float = 0.0
 
+        slot_font = QFont()
+        slot_font.setPointSize(16)
+        slot_font.setBold(True)
+        slots: list[QLabel] = []
+        for _ in range(4):
+            slot = QLabel("_", parent=self)
+            slot.setFont(slot_font)
+            slot.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            slot.setMinimumSize(38, 42)
+            slots.append(slot)
+        self._code_slots: tuple[QLabel, QLabel, QLabel, QLabel] = (
+            slots[0],
+            slots[1],
+            slots[2],
+            slots[3],
+        )
+
         self.status_label = QLabel(
-            "Viết mã 4 ký tự (0-9, A-Z) để tra cứu mẫu phòng Lab.",
+            "Viết mã 4 ký tự (0-9, A-Z) trong khung ROI để tra cứu.",
             parent=self,
         )
         self.status_label.setWordWrap(True)
@@ -544,16 +564,35 @@ class LabLookupPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(6)
 
-        group = QGroupBox("Tra cứu mã mẫu phòng Lab (4 ký tự)", parent=self)
+        group = QGroupBox("Tra cứu mã mẫu phòng Lab", parent=self)
         layout = QVBoxLayout(group)
         layout.setSpacing(6)
+
+        slots_row = QHBoxLayout()
+        slots_row.setSpacing(6)
+        for slot in self._code_slots:
+            slots_row.addWidget(slot)
+        layout.addLayout(slots_row)
+
         layout.addWidget(self.status_label)
-        for btn in self._suggestion_buttons:
-            layout.addWidget(btn)
+        if not self._touchless_only:
+            for btn in self._suggestion_buttons:
+                layout.addWidget(btn)
         layout.addWidget(self.result_card)
         layout.addWidget(self.not_found_label)
-        layout.addWidget(self.new_lookup_button)
+        if not self._touchless_only:
+            layout.addWidget(self.new_lookup_button)
         root.addWidget(group)
+        self._refresh_code_slots("")
+
+    @property
+    def code_slot_labels(self) -> tuple[QLabel, QLabel, QLabel, QLabel]:
+        """Four read-only slot labels rendering the active 4-char lab sample code."""
+        return self._code_slots
+
+    @property
+    def touchless_only(self) -> bool:
+        return self._touchless_only
 
     @property
     def catalog(self) -> LabCatalog:
@@ -579,18 +618,34 @@ class LabLookupPanel(QWidget):
     def suggestion_buttons(self) -> tuple[QPushButton, QPushButton, QPushButton]:
         return self._suggestion_buttons
 
+    def _refresh_code_slots(self, cleaned: str) -> None:
+        chars = cleaned[:4]
+        for idx, slot in enumerate(self._code_slots):
+            if idx < len(chars):
+                slot_text, fg_color, border = chars[idx], "#38bdf8", "2px solid #38bdf8"
+            elif idx == len(chars):
+                slot_text, fg_color, border = "_", "#cbd5e1", "2px dashed #f59e0b"
+            else:
+                slot_text, fg_color, border = "_", "#64748b", "1px solid #334155"
+            slot.setText(slot_text)
+            slot.setStyleSheet(
+                f"background-color: #0f172a; color: {fg_color}; "
+                f"border: {border}; border-radius: 6px; padding: 2px;"
+            )
+
     def set_query(self, query: str) -> LabSampleRecord | None:
         """Sync panel state to the current Demo Mode output text buffer."""
         cleaned = query.strip().upper()
         self._current_query = cleaned
         self._hovered_button_id = None
         self._dwell_progress = 0.0
+        self._refresh_code_slots(cleaned)
 
         if not cleaned:
             self._suggestions = ()
             self._matched_record = None
             self._is_not_found = False
-            self.status_label.setText("Viết mã 4 ký tự (0-9, A-Z) để tra cứu mẫu phòng Lab.")
+            self.status_label.setText("Viết mã 4 ký tự (0-9, A-Z) trong khung ROI để tra cứu.")
             self.result_card.setVisible(False)
             self.not_found_label.setVisible(False)
             self.new_lookup_button.setVisible(False)
@@ -605,12 +660,17 @@ class LabLookupPanel(QWidget):
             self.not_found_label.setVisible(False)
             self.new_lookup_button.setVisible(False)
             if self._suggestions:
-                self.status_label.setText(
-                    f"Gợi ý khớp tiền tố '{cleaned}' (Dwell 0.5s ở mép phải hoặc click):"
-                )
+                if self._touchless_only:
+                    self.status_label.setText(
+                        f"Tiền tố '{cleaned}': giữ tay 0.5s vào gợi ý ở mép phải camera."
+                    )
+                else:
+                    self.status_label.setText(
+                        f"Gợi ý khớp tiền tố '{cleaned}' (Dwell 0.5s ở mép phải hoặc click):"
+                    )
             else:
                 self.status_label.setText(
-                    f"Chưa có mã gợi ý khớp tiền tố '{cleaned}' — tiếp tục viết hoặc xóa."
+                    f"Chưa có mã khớp '{cleaned}' — viết tiếp hoặc giữ 'Xóa ký tự'."
                 )
             self._refresh_buttons()
             return None
@@ -621,7 +681,7 @@ class LabLookupPanel(QWidget):
         if record is not None:
             self._matched_record = record
             self._is_not_found = False
-            self.status_label.setText(f"Kết quả tra cứu mã {record.code}:")
+            self.status_label.setText(f"Đã tra cứu xong mã {record.code}:")
             self.result_code_label.setText(f"Mã mẫu: {record.code}")
             self.result_name_label.setText(f"Tên mẫu: {record.name}")
             self.result_category_label.setText(f"Phân loại: {record.category}")
@@ -629,18 +689,18 @@ class LabLookupPanel(QWidget):
             self.result_safety_label.setText(f"Lưu ý an toàn: {record.safety_note}")
             self.result_card.setVisible(True)
             self.not_found_label.setVisible(False)
-            self.new_lookup_button.setVisible(True)
+            self.new_lookup_button.setVisible(not self._touchless_only)
         else:
             self._matched_record = None
             self._is_not_found = True
             self.status_label.setText(f"Mã đã nhập: {cleaned}")
             self.not_found_label.setText(
                 f"Không tìm thấy mã trong danh mục ({cleaned}). "
-                "Chọn Top-2/Top-3, Backspace hoặc 'Tra mã mới' để nhập lại."
+                "Chọn Top-2/Top-3 ở đáy camera, 'Xóa ký tự' hoặc 'Tra mã mới'."
             )
             self.result_card.setVisible(False)
             self.not_found_label.setVisible(True)
-            self.new_lookup_button.setVisible(True)
+            self.new_lookup_button.setVisible(not self._touchless_only)
 
         self._refresh_buttons()
         return self._matched_record
@@ -670,6 +730,11 @@ class LabLookupPanel(QWidget):
         self.set_query("")
 
     def _refresh_buttons(self) -> None:
+        if self._touchless_only:
+            for btn in self._suggestion_buttons:
+                btn.setVisible(False)
+            self.new_lookup_button.setVisible(False)
+            return
         for idx, btn in enumerate(self._suggestion_buttons):
             if idx >= len(self._suggestions):
                 btn.setVisible(False)
