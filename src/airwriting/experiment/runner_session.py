@@ -29,7 +29,7 @@ from airwriting.recognition.renderer import build_default_36_samples
 
 
 class RunnerState(StrEnum):
-    """High-level experiment workflow states, independent of Qt."""
+    """High-level experiment workflow states, independent of many Qt."""
 
     SETUP = "setup"
     PRE_BLOCK = "pre_block"
