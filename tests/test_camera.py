@@ -123,3 +123,52 @@ def test_camera_worker_reports_error_when_source_fails_to_open(
 
     assert len(errors) == 1
     assert source.released is True
+
+
+def test_opencv_frame_source_requests_60fps_low_latency_buffer_and_owned_qimage() -> None:
+    import cv2
+
+    from airwriting.core.camera import (
+        DEFAULT_TARGET_FPS,
+        OpenCVFrameSource,
+        bgr_to_rgb,
+        rgb_to_qimage,
+    )
+
+    class FakeCapture:
+        def __init__(self) -> None:
+            self.props: dict[int, float] = {}
+            self.released = False
+
+        def isOpened(self) -> bool:  # noqa: N802
+            return True
+
+        def set(self, prop_id: int, value: float) -> bool:
+            self.props[prop_id] = value
+            return True
+
+        def read(self) -> tuple[bool, NDArray[np.uint8]]:
+            return (True, np.zeros((4, 6, 3), dtype=np.uint8))
+
+        def release(self) -> None:
+            self.released = True
+
+    cap = FakeCapture()
+    source = OpenCVFrameSource(camera_index=0, capture_factory=lambda _idx: cap)
+    assert DEFAULT_TARGET_FPS == pytest.approx(60.0)
+    assert source.open() is True
+    assert cap.props[cv2.CAP_PROP_FPS] == pytest.approx(60.0)
+    assert cap.props[cv2.CAP_PROP_BUFFERSIZE] == pytest.approx(1.0)
+    assert cap.props[cv2.CAP_PROP_FRAME_WIDTH] == pytest.approx(1280.0)
+    assert cap.props[cv2.CAP_PROP_FRAME_HEIGHT] == pytest.approx(720.0)
+    source.release()
+    assert cap.released is True
+
+    # Verify owned QImage survives source NumPy mutation cleanly
+    bgr = np.zeros((4, 6, 3), dtype=np.uint8)
+    bgr[1, 2] = [10, 20, 30]
+    rgb = bgr_to_rgb(bgr)
+    img = rgb_to_qimage(rgb)
+    rgb.fill(0)
+    pixel = img.pixelColor(2, 1)
+    assert (pixel.red(), pixel.green(), pixel.blue()) == (30, 20, 10)

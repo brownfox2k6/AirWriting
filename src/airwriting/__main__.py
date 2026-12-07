@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from PyQt6.QtWidgets import QApplication
 
 from airwriting.config import load_config
+from airwriting.core.camera import DEFAULT_TARGET_FPS
 from airwriting.core.tracking import MediaPipeHandDetector
 from airwriting.ui.main_window import MainWindow
 
@@ -32,6 +33,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to a custom JSON configuration file",
     )
+    parser.add_argument(
+        "--fps",
+        type=float,
+        default=DEFAULT_TARGET_FPS,
+        help=f"Target webcam capture FPS (default: {int(DEFAULT_TARGET_FPS)})",
+    )
     return parser
 
 
@@ -44,6 +51,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         config,
         hand_detector_factory=lambda: MediaPipeHandDetector(mirrored=True),
         camera_index=args.camera_index,
+        target_fps=args.fps,
         auto_start=True,
     )
     window.show()

@@ -26,7 +26,13 @@ from PyQt6.QtWidgets import (
 )
 
 from airwriting.config import AppConfig, load_config, save_config, validate_config
-from airwriting.core.camera import CameraWorker, FrameSource, Handedness, OpenCVFrameSource
+from airwriting.core.camera import (
+    DEFAULT_TARGET_FPS,
+    CameraWorker,
+    FrameSource,
+    Handedness,
+    OpenCVFrameSource,
+)
 from airwriting.core.collector import DEFAULT_COLLECTION_DIR
 from airwriting.core.tracking import HandDetector, HandTracker, TrackingResult, TrackingState
 from airwriting.core.trajectory import CharacterSample, Stroke
@@ -111,6 +117,7 @@ class MainWindow(QMainWindow):
         collection_output_dir: Path | str | None = None,
         experiment_session: RunnerSession | None = None,
         camera_index: int = 0,
+        target_fps: float = DEFAULT_TARGET_FPS,
         auto_start: bool = True,
         parent: QWidget | None = None,
     ) -> None:
@@ -128,10 +135,14 @@ class MainWindow(QMainWindow):
         self._experiment_session = experiment_session
         self._configured_runner_block_index: int | None = None
         self._camera_index = camera_index
+        self._target_fps = target_fps
         self._frame_source_factory: Callable[[], FrameSource] = (
             frame_source_factory
             if frame_source_factory is not None
-            else lambda: OpenCVFrameSource(camera_index=self._camera_index)
+            else lambda: OpenCVFrameSource(
+                camera_index=self._camera_index,
+                target_fps=self._target_fps,
+            )
         )
         self._hand_detector_factory = hand_detector_factory
         self._interaction_mechanism: InteractionMechanism | None = (
