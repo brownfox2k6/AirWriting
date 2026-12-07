@@ -10,6 +10,7 @@ from numpy.typing import NDArray
 from PyQt6.QtCore import QCoreApplication, Qt
 from PyQt6.QtGui import QImage, QKeyEvent
 from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QLabel
 
 from airwriting.config import AppConfig, ROIConfig, load_config
 from airwriting.core.camera import Handedness
@@ -153,6 +154,142 @@ def test_main_window_toggles_handedness_immediately_and_emits_signal(
 
     window.close()
     qt_app.processEvents()
+
+
+def test_experiment_runner_widget_starts_p00_and_displays_scheduled_target(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    from airwriting.experiment.runner_session import RunnerSession, RunnerState
+    from airwriting.experiment.telemetry import TelemetryCsvWriter
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.experiment_runner import ExperimentRunnerWidget
+
+    class StubRecognizer:
+        def predict_top_k(self, sample: object, k: int = 3) -> list[Prediction]:
+            del sample, k
+            return [Prediction("0", 90.0)]
+
+    session = RunnerSession(
+        load_config(),
+        recognizer=StubRecognizer(),
+        official_writer=TelemetryCsvWriter(tmp_path / "official.csv"),
+    )
+    widget = ExperimentRunnerWidget()
+    widget.set_session(session)
+    widget.participant_input.setText("P00")
+    widget.start_button.click()
+
+    assert session.view.state is RunnerState.PRE_BLOCK
+    assert session.view.participant_id == "P00"
+    assert widget.mechanism_label.text() == session.schedule.mechanism_order[0]
+    widget.begin_block_button.click()
+    assert session.view.state is RunnerState.WARM_UP
+    assert widget.target_label.text() == session.view.target_char
+    assert widget.attempt_label.text() == "Attempt 1/3"
+    visible_text = " ".join(label.text() for label in widget.findChildren(QLabel))
+    assert "autocomplete" not in visible_text.lower()
+    assert "top-3" not in visible_text.lower()
+
+    session.close()
+    widget.close()
+    qt_app.processEvents()
+
+
+def test_main_window_experiment_runner_uses_p00_schedule_and_locks_mechanisms(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    from airwriting.experiment.runner_session import RunnerSession, RunnerState
+    from airwriting.experiment.telemetry import TelemetryCsvWriter
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.main_window import AppMode
+
+    class StubRecognizer:
+        def predict_top_k(self, sample: object, k: int = 3) -> list[Prediction]:
+            del sample, k
+            return [Prediction("0", 90.0)]
+
+    session = RunnerSession(
+        load_config(),
+        recognizer=StubRecognizer(),
+        official_writer=TelemetryCsvWriter(tmp_path / "official.csv"),
+    )
+    window = MainWindow(load_config(), experiment_session=session, auto_start=False)
+    window.experiment_mode_button.click()
+    assert window.app_mode is AppMode.EXPERIMENT_RUNNER
+    window.experiment_runner_widget.start_button.click()
+
+    assert session.view.state is RunnerState.PRE_BLOCK
+    assert session.view.participant_id == "P00"
+    assert window.active_mechanism_id.value == session.view.mechanism
+    window.experiment_runner_widget.begin_block_button.click()
+    assert session.view.state is RunnerState.WARM_UP
+    assert all(not button.isEnabled() for button in window._mechanism_buttons.values())
+    initial_target = session.view.target_char
+
+    # Leaving Runner mode must not reopen mechanism switching during a scheduled block.
+    window.demo_mode_button.click()
+    assert all(not button.isEnabled() for button in window._mechanism_buttons.values())
+    mechanism_before_switch = window.active_mechanism_id
+    window.select_mechanism(type(mechanism_before_switch).M2)
+    assert window.active_mechanism_id is mechanism_before_switch
+    window.experiment_mode_button.click()
+    assert window.active_mechanism_id.value == session.view.mechanism
+
+    QTest.keyPress(window, Qt.Key.Key_Backspace)
+    assert session.view.attempt_no == 1
+    assert session.view.target_char == initial_target
+    QTest.keyPress(window, Qt.Key.Key_R)
+    assert session.view.attempt_no == 2
+
+    window.close()
+    qt_app.processEvents()
+
+
+def test_experiment_backspace_and_rewrite_route_for_all_mechanisms(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    from airwriting.experiment.runner_session import RunnerSession
+    from airwriting.experiment.telemetry import TelemetryCsvWriter
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.main_window import DemoMechanismId
+
+    class StubRecognizer:
+        def predict_top_k(self, sample: object, k: int = 3) -> list[Prediction]:
+            del sample, k
+            return [Prediction("0", 90.0)]
+
+    # P00, P03, and P05 schedule M1, M2, and M3 as their first block.
+    for participant_id, expected_mechanism in (
+        ("P00", DemoMechanismId.M1),
+        ("P03", DemoMechanismId.M2),
+        ("P05", DemoMechanismId.M3),
+    ):
+        session = RunnerSession(
+            load_config(),
+            recognizer=StubRecognizer(),
+            official_writer=TelemetryCsvWriter(tmp_path / f"{participant_id}.csv"),
+        )
+        window = MainWindow(load_config(), experiment_session=session, auto_start=False)
+        window.experiment_mode_button.click()
+        window.experiment_runner_widget.participant_input.setText(participant_id)
+        window.experiment_runner_widget.start_button.click()
+        assert window.active_mechanism_id is expected_mechanism
+        window.experiment_runner_widget.begin_block_button.click()
+
+        initial_target = session.view.target_char
+        QTest.keyPress(window, Qt.Key.Key_Backspace)
+        assert session.view.attempt_no == 1
+        assert session.view.target_char == initial_target
+        QTest.keyPress(window, Qt.Key.Key_R)
+        assert session.view.attempt_no == 2
+        assert session.view.rewrite_count == 1
+        assert session.view.target_char == initial_target
+
+        window.close()
+        qt_app.processEvents()
 
 
 def test_main_window_streams_frames_updates_fps_and_releases_on_close(
