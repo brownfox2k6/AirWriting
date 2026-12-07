@@ -19,7 +19,12 @@ from airwriting.core.roi import (
 from airwriting.core.tracking import TrackingResult, TrackingState
 from airwriting.interaction.hand_pose import HandPose
 from airwriting.interaction.state_machine import InteractionSnapshot, InteractionState
-from airwriting.ui.dwell_buttons import DwellButtonRegion, DwellButtonState
+from airwriting.ui.dwell_buttons import (
+    DwellButtonRegion,
+    DwellButtonState,
+    Top3DwellState,
+)
+from airwriting.ui.lab_lookup import LAB_NEW_LOOKUP_BUTTON_ID, LabLookupDwellState
 from airwriting.ui.visual_feedback import draw_dual_coded_cursor, draw_stroke_polyline
 
 OverlayRenderer = Callable[[QPainter, ROIRect, ROIRect], None]
@@ -29,6 +34,9 @@ class CameraViewWidget(QWidget):
     """Displays mirrored webcam frames with Active ROI, dwell buttons, and ink canvas."""
 
     dwell_button_clicked = pyqtSignal(str, arguments=["button_id"])
+    top3_candidate_clicked = pyqtSignal(int, arguments=["rank_index"])
+    lab_suggestion_clicked = pyqtSignal(str, arguments=["code"])
+    lab_new_lookup_clicked = pyqtSignal(arguments=[])
 
     def __init__(self, roi: ROIConfig, *, parent: QWidget | None = None) -> None:
         super().__init__(cast(Any, parent))
@@ -40,6 +48,8 @@ class CameraViewWidget(QWidget):
         self._hand_pose: HandPose = HandPose.UNKNOWN
         self._interaction_snapshot: InteractionSnapshot | None = None
         self._dwell_button_state: DwellButtonState | None = None
+        self._top3_dwell_state: Top3DwellState | None = None
+        self._lab_dwell_state: LabLookupDwellState | None = None
         self._feedback_banner: str = ""
         self.setMinimumSize(480, 360)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -67,6 +77,14 @@ class CameraViewWidget(QWidget):
     @property
     def dwell_button_state(self) -> DwellButtonState | None:
         return self._dwell_button_state
+
+    @property
+    def top3_dwell_state(self) -> Top3DwellState | None:
+        return self._top3_dwell_state
+
+    @property
+    def lab_dwell_state(self) -> LabLookupDwellState | None:
+        return self._lab_dwell_state
 
     @property
     def feedback_banner(self) -> str:
@@ -103,6 +121,16 @@ class CameraViewWidget(QWidget):
         self._dwell_button_state = state
         self.update()
 
+    def set_top3_dwell_state(self, state: Top3DwellState | None) -> None:
+        """Update the touchless bottom-strip Top-3 candidate dwell cards."""
+        self._top3_dwell_state = state
+        self.update()
+
+    def set_lab_dwell_state(self, state: LabLookupDwellState | None) -> None:
+        """Update the touchless right-edge Lab Autocomplete / 'Tra mã mới' dwell cards."""
+        self._lab_dwell_state = state
+        self.update()
+
     def set_feedback_banner(self, message: str) -> None:
         """Show (or clear when empty) a short visual confirmation toast on the viewport."""
         self._feedback_banner = message
@@ -113,6 +141,8 @@ class CameraViewWidget(QWidget):
         self._tracking_result = None
         self._hand_pose = HandPose.UNKNOWN
         self._interaction_snapshot = None
+        self._top3_dwell_state = None
+        self._lab_dwell_state = None
         self._feedback_banner = ""
         self._status_message = message
         self.update()
@@ -173,21 +203,43 @@ class CameraViewWidget(QWidget):
         return (round(v_rect.x + fx * v_rect.width), round(v_rect.y + fy * v_rect.height))
 
     def mousePressEvent(self, event: QMouseEvent | None) -> None:
-        if (
-            event is not None
-            and event.button() == Qt.MouseButton.LeftButton
-            and self._dwell_button_state is not None
-        ):
+        if event is not None and event.button() == Qt.MouseButton.LeftButton:
             v_rect = self.video_rect()
             if v_rect is not None:
                 pos = event.position()
                 px, py = pos.x(), pos.y()
-                for region in self._dwell_button_state.regions:
-                    rect = self._region_to_widget_rect(region, v_rect)
-                    if rect.x <= px <= rect.right and rect.y <= py <= rect.bottom:
-                        self.dwell_button_clicked.emit(region.button_id)
-                        event.accept()
-                        return
+                if self._dwell_button_state is not None:
+                    for region in self._dwell_button_state.regions:
+                        rect = self._region_to_widget_rect(region, v_rect)
+                        if rect.x <= px <= rect.right and rect.y <= py <= rect.bottom:
+                            self.dwell_button_clicked.emit(region.button_id)
+                            event.accept()
+                            return
+                if (
+                    self._top3_dwell_state is not None
+                    and self._top3_dwell_state.button_state is not None
+                ):
+                    for idx, region in enumerate(self._top3_dwell_state.button_state.regions):
+                        rect = self._region_to_widget_rect(region, v_rect)
+                        if rect.x <= px <= rect.right and rect.y <= py <= rect.bottom:
+                            self.top3_candidate_clicked.emit(idx)
+                            event.accept()
+                            return
+                if (
+                    self._lab_dwell_state is not None
+                    and self._lab_dwell_state.button_state is not None
+                ):
+                    for idx, region in enumerate(self._lab_dwell_state.button_state.regions):
+                        rect = self._region_to_widget_rect(region, v_rect)
+                        if rect.x <= px <= rect.right and rect.y <= py <= rect.bottom:
+                            if region.button_id == LAB_NEW_LOOKUP_BUTTON_ID:
+                                self.lab_new_lookup_clicked.emit()
+                            elif idx < len(self._lab_dwell_state.suggestions):
+                                self.lab_suggestion_clicked.emit(
+                                    self._lab_dwell_state.suggestions[idx].code
+                                )
+                            event.accept()
+                            return
         super().mousePressEvent(event)
 
     def paintEvent(self, event: QPaintEvent | None) -> None:
@@ -204,6 +256,23 @@ class CameraViewWidget(QWidget):
             self._draw_roi_overlay(painter, v_rect, r_rect)
             if self._dwell_button_state is not None:
                 self._draw_dwell_buttons(painter, v_rect, self._dwell_button_state)
+            if (
+                self._top3_dwell_state is not None
+                and self._top3_dwell_state.button_state is not None
+            ):
+                self._draw_dwell_buttons(
+                    painter,
+                    v_rect,
+                    self._top3_dwell_state.button_state,
+                    selected_index=self._top3_dwell_state.selected_index,
+                    highlight_alternatives=self._top3_dwell_state.low_confidence,
+                )
+            if self._lab_dwell_state is not None and self._lab_dwell_state.button_state is not None:
+                self._draw_dwell_buttons(
+                    painter,
+                    v_rect,
+                    self._lab_dwell_state.button_state,
+                )
             if self._interaction_snapshot is not None:
                 self._draw_interaction_strokes(painter, v_rect, self._interaction_snapshot)
                 self._draw_interaction_cursor(painter, v_rect, self._interaction_snapshot)
@@ -246,23 +315,39 @@ class CameraViewWidget(QWidget):
         painter: QPainter,
         video_rect: ROIRect,
         state: DwellButtonState,
+        *,
+        selected_index: int | None = None,
+        highlight_alternatives: bool = False,
     ) -> None:
         font = QFont()
         font.setPointSize(9)
         font.setBold(True)
         painter.setFont(font)
 
-        for region in state.regions:
+        for idx, region in enumerate(state.regions):
             rect = self._region_to_widget_rect(region, video_rect)
             qrect = QRect(rect.x, rect.y, rect.width, rect.height)
             is_hovered = state.hovered_id == region.button_id
             is_latched = state.latched_id == region.button_id
+            is_selected = selected_index == idx
+            is_alt_highlighted = highlight_alternatives and idx > 0 and not is_selected
 
-            bg = QColor(30, 41, 59, 200) if is_hovered else QColor(15, 23, 42, 165)
-            accent = QColor(16, 214, 146) if is_latched else QColor(245, 158, 11)
-            border = accent if is_hovered else QColor(148, 163, 184, 200)
+            if is_selected:
+                bg = QColor(6, 78, 59, 210)
+            elif is_alt_highlighted:
+                bg = QColor(69, 26, 3, 205)
+            else:
+                bg = QColor(30, 41, 59, 200) if is_hovered else QColor(15, 23, 42, 165)
+
+            accent = QColor(16, 214, 146) if (is_latched or is_selected) else QColor(245, 158, 11)
+            if is_hovered or is_selected or is_alt_highlighted:
+                border = accent
+            else:
+                border = QColor(148, 163, 184, 200)
             painter.setBrush(bg)
-            painter.setPen(QPen(border, 2 if is_hovered else 1))
+            painter.setPen(
+                QPen(border, 2 if (is_hovered or is_selected or is_alt_highlighted) else 1)
+            )
             painter.drawRoundedRect(qrect, 6, 6)
 
             if is_hovered and state.progress > 0.0:
