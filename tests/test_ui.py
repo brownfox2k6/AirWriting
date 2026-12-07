@@ -2121,3 +2121,603 @@ def test_main_window_lab_lookup_autocomplete_dwell_result_and_mode_isolation(
     finally:
         window.close()
         qt_app.processEvents()
+
+
+def test_experiment_runner_widget_facilitator_hotkeys_rest_skip_and_questionnaire_forms(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    from airwriting.core.trajectory import CharacterSample, Stroke, TrajectoryPoint
+    from airwriting.experiment.questionnaires import (
+        read_block_questionnaires,
+        read_session_summaries,
+    )
+    from airwriting.experiment.runner_session import RunnerSession, RunnerState
+    from airwriting.experiment.telemetry import TelemetryCsvWriter
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.experiment_runner import ExperimentRunnerWidget
+
+    class TargetRecognizer:
+        def __init__(self) -> None:
+            self.session: RunnerSession | None = None
+
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample, k
+            assert self.session is not None
+            return [Prediction(self.session.view.target_char, 96.0)]
+
+    def _dummy_sample() -> CharacterSample:
+        return CharacterSample(
+            label="0",
+            writer_id="pilot",
+            mechanism="M3_spacebar",
+            roi_size=(640, 480),
+            strokes=(
+                Stroke(
+                    points=(
+                        TrajectoryPoint(0.25, 0.30, 0.0),
+                        TrajectoryPoint(0.70, 0.70, 0.2),
+                    )
+                ),
+            ),
+        )
+
+    config = load_config(overrides={"experiment": {"rest_duration_s": 120.0}})
+    official_path = tmp_path / "official.csv"
+    block_q_path = tmp_path / "block_questionnaires.csv"
+    session_s_path = tmp_path / "session_summary.csv"
+    recognizer = TargetRecognizer()
+    now = 0.0
+
+    session = RunnerSession(
+        config,
+        recognizer=recognizer,
+        official_writer=TelemetryCsvWriter(official_path),
+        block_questionnaires_path=block_q_path,
+        session_summary_path=session_s_path,
+        clock=lambda: now,
+    )
+    recognizer.session = session
+
+    widget = ExperimentRunnerWidget()
+    widget.set_session(session)
+    widget.show()
+    qt_app.processEvents()
+
+    try:
+        widget.participant_input.setText("P00")
+        widget.start_button.click()
+        assert session.view.state is RunnerState.PRE_BLOCK
+        assert widget.pre_borg_form.isVisible() is True
+        assert widget.begin_block_button.isEnabled() is False
+
+        # Submit Pre-Block Borg CR10 -> unlocks Begin block button
+        widget.pre_borg_form.set_value(1.0)
+        widget.pre_borg_form.submit_button.click()
+        assert session.view.borg_pre_done is True
+        assert widget.begin_block_button.isEnabled() is True
+
+        widget.begin_block_button.click()
+        assert session.view.state is RunnerState.WARM_UP
+
+        # Complete 4 warm-up chars
+        for _ in range(4):
+            now += 1.0
+            widget.set_view_state(session.on_committed_sample(_dummy_sample(), timestamp_s=now))
+        assert session.view.state is RunnerState.FORMAL_CODES
+
+        # Press F1, F2, and F3 with custom inline note on active formal trial
+        widget.facilitator_note_input.setText("camera jitter")
+        QTest.keyPress(widget, Qt.Key.Key_F1)
+        QTest.keyPress(widget, Qt.Key.Key_F2)
+        QTest.keyPress(widget, Qt.Key.Key_F3)
+        assert widget.facilitator_note_input.text() == ""
+        assert "FS: 1" in widget.facilitator_indicator_label.text()
+        assert "FE: 1" in widget.facilitator_indicator_label.text()
+        assert "Note: 1" in widget.facilitator_indicator_label.text()
+
+        # Finish all 16 formal chars of Block 1 -> enters POST_BLOCK with 02:00 countdown
+        for _ in range(16):
+            now += 1.0
+            widget.set_view_state(session.on_committed_sample(_dummy_sample(), timestamp_s=now))
+        assert session.view.state is RunnerState.POST_BLOCK
+        assert "02:00" in widget.rest_countdown_label.text()
+        assert widget.post_borg_form.isVisible() is True
+
+        # Submit Post-Block Borg -> switches to NASA-TLX 6-subscale form
+        widget.post_borg_form.set_value(3.0)
+        widget.post_borg_form.submit_button.click()
+        assert widget.nasa_tlx_form.isVisible() is True
+
+        now += 5.0
+        widget.nasa_tlx_form.set_values(
+            {
+                "mental": 30.0,
+                "physical": 40.0,
+                "temporal": 20.0,
+                "performance": 25.0,
+                "effort": 35.0,
+                "frustration": 15.0,
+            }
+        )
+        widget.nasa_tlx_form.submit_button.click()
+
+        # Enters REST_NEXT_BLOCK with 01:55 remaining; two-step facilitator skip advances to Block 2
+        assert session.view.state is RunnerState.REST_NEXT_BLOCK
+        assert "01:55" in widget.rest_countdown_label.text()
+        assert widget.skip_confirm_bar.isVisible() is False
+
+        widget.skip_rest_button.click()
+        assert widget.skip_confirm_bar.isVisible() is True
+        widget.cancel_skip_rest_button.click()
+        assert widget.skip_confirm_bar.isVisible() is False
+        assert session.view.state is RunnerState.REST_NEXT_BLOCK
+
+        widget.skip_rest_button.click()
+        widget.confirm_skip_rest_button.click()
+        assert session.view.state is RunnerState.PRE_BLOCK
+        assert session.view.block_index == 2
+        assert widget.pre_borg_form.value() is None
+
+        # Finish Blocks 2 & 3 rapidly via forms + skip
+        for b_idx in (2, 3):
+            widget.pre_borg_form.set_value(float(b_idx))
+            widget.pre_borg_form.submit_button.click()
+            widget.begin_block_button.click()
+            for _ in range(20):
+                now += 1.0
+                widget.set_view_state(session.on_committed_sample(_dummy_sample(), timestamp_s=now))
+            assert session.view.state is RunnerState.POST_BLOCK
+            widget.post_borg_form.set_value(float(b_idx + 1))
+            widget.post_borg_form.submit_button.click()
+            widget.nasa_tlx_form.set_values(
+                {
+                    "mental": 20.0,
+                    "physical": 30.0,
+                    "temporal": 25.0,
+                    "performance": 20.0,
+                    "effort": 30.0,
+                    "frustration": 10.0,
+                }
+            )
+            widget.nasa_tlx_form.submit_button.click()
+            if b_idx == 2:
+                widget.skip_rest_button.click()
+                widget.confirm_skip_rest_button.click()
+
+        # After Block 3 -> END_SESSION showing SusRankingFormWidget
+        assert session.view.state is RunnerState.END_SESSION
+        assert widget.sus_ranking_form.isVisible() is True
+        for q_idx in range(1, 11):
+            widget.sus_ranking_form.set_sus_answer(q_idx, 4 if q_idx % 2 == 1 else 2)
+        widget.sus_ranking_form.set_ranking("M1", "M2", "M3")
+        widget.sus_ranking_form.set_comment("Clean widget flow")
+        widget.sus_ranking_form.submit_button.click()
+
+        assert session.view.state is RunnerState.FINISHED
+        assert len(read_block_questionnaires(block_q_path)) == 3
+        summaries = read_session_summaries(session_s_path)
+        assert len(summaries) == 1
+        assert summaries[0].comment == "Clean widget flow"
+    finally:
+        session.close()
+        widget.close()
+        qt_app.processEvents()
+
+
+def test_main_window_full_p00_pilot_session_with_non_interrupting_f1_f2_f3_and_three_csvs(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    import csv
+
+    from airwriting.core.trajectory import CharacterSample
+    from airwriting.experiment.questionnaires import (
+        read_block_questionnaires,
+        read_session_summaries,
+    )
+    from airwriting.experiment.runner_session import RunnerState
+    from airwriting.experiment.telemetry import TELEMETRY_CSV_COLUMNS
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.main_window import AppMode
+
+    class PilotTargetRecognizer:
+        def __init__(self) -> None:
+            self.window: MainWindow | None = None
+
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample, k
+            assert self.window is not None
+            session = self.window.experiment_session()
+            assert session is not None
+            return [Prediction(session.view.target_char, 95.0)]
+
+    played_earcons: list[object] = []
+
+    class SilentSpyEarconPlayer(EarconPlayer):
+        def notify_transition(
+            self,
+            previous: InteractionState,
+            current: InteractionState,
+        ) -> EarconEvent | None:
+            event = super().notify_transition(previous, current)
+            if event is not None:
+                played_earcons.append(event)
+            return event
+
+    config = load_config(overrides={"experiment": {"rest_duration_s": 0.0}})
+    recognizer = PilotTargetRecognizer()
+    earcons = SilentSpyEarconPlayer(enabled=True)
+    window = MainWindow(config, earcon_player=earcons, auto_start=False)
+    recognizer.window = window
+
+    t = 0.0
+    official_path = tmp_path / "telemetry.csv"
+    session = window.configure_experiment(
+        official_path,
+        recognizer=recognizer,
+        clock=lambda: t,
+    )
+    assert session.questionnaires_enabled is True
+    assert session.block_questionnaires_path == tmp_path / "block_questionnaires.csv"
+    assert session.session_summary_path == tmp_path / "session_summary.csv"
+
+    window.show()
+    window.experiment_mode_button.click()
+    assert window.app_mode is AppMode.EXPERIMENT_RUNNER
+    qt_app.processEvents()
+
+    def _tracking_result_with_pose(
+        timestamp_s: float,
+        point: tuple[float, float],
+        pose_kind: str,
+    ) -> TrackingResult:
+        if pose_kind == "one_finger":
+            hand = _pose_hand(Handedness.RIGHT, index=True)
+        elif pose_kind == "two_fingers":
+            hand = _pose_hand(Handedness.RIGHT, index=True, middle=True)
+        else:
+            hand = _pose_hand(
+                Handedness.RIGHT,
+                thumb=True,
+                index=True,
+                middle=True,
+                ring=True,
+                pinky=True,
+            )
+        return TrackingResult(
+            state=TrackingState.HOVER,
+            handedness=Handedness.RIGHT,
+            raw_frame_point=point,
+            frame_point=point,
+            roi_point=point,
+            landmarks=hand.landmarks,
+            timestamp=timestamp_s,
+        )
+
+    def _commit_char_for_active_mechanism(*, press_facilitator_mid_stroke: bool = False) -> None:
+        nonlocal t
+        mech = window.active_mechanism_id.value
+        if mech == "M1":
+            t += 0.10
+            window.process_tracking_result(_tracking_result(t, (0.30, 0.35)))
+            t += config.m1_dwell.dwell_start_s + 0.05
+            window.process_tracking_result(_tracking_result(t, (0.30, 0.35)))
+            t += 0.15
+            window.process_tracking_result(_tracking_result(t, (0.60, 0.60)))
+            if press_facilitator_mid_stroke:
+                earcons_before = len(played_earcons)
+                snap_before = window.interaction_snapshot
+                assert snap_before is not None and snap_before.state is InteractionState.INKING
+                QTest.keyPress(window, Qt.Key.Key_F1)
+                QTest.keyPress(window, Qt.Key.Key_F2)
+                QTest.keyPress(window, Qt.Key.Key_F3)
+                assert len(played_earcons) == earcons_before
+                assert window.interaction_snapshot is not None
+                assert window.interaction_snapshot.state is InteractionState.INKING
+            t += config.m1_dwell.dwell_end_s + 0.05
+            window.process_tracking_result(_tracking_result(t, (0.60, 0.60)))
+            t += config.m1_dwell.commit_timeout_s + 0.10
+            window.process_tracking_result(_tracking_result(t, (0.60, 0.60)))
+        elif mech == "M2":
+            t += 0.10
+            window.process_tracking_result(
+                _tracking_result_with_pose(t, (0.30, 0.35), "one_finger")
+            )
+            t += config.m2_gesture.debounce_s + 0.05
+            window.process_tracking_result(
+                _tracking_result_with_pose(t, (0.30, 0.35), "one_finger")
+            )
+            t += 0.15
+            window.process_tracking_result(
+                _tracking_result_with_pose(t, (0.60, 0.60), "one_finger")
+            )
+            t += 0.05
+            window.process_tracking_result(
+                _tracking_result_with_pose(t, (0.60, 0.60), "two_fingers")
+            )
+            t += config.m2_gesture.debounce_s + 0.05
+            window.process_tracking_result(
+                _tracking_result_with_pose(t, (0.60, 0.60), "two_fingers")
+            )
+            t += 0.05
+            window.process_tracking_result(_tracking_result_with_pose(t, (0.60, 0.60), "open_palm"))
+            t += config.m2_gesture.debounce_s + 0.05
+            window.process_tracking_result(_tracking_result_with_pose(t, (0.60, 0.60), "open_palm"))
+            t += config.m2_gesture.commit_hold_s + 0.05
+            window.process_tracking_result(_tracking_result_with_pose(t, (0.60, 0.60), "open_palm"))
+            t += 0.05
+            window.process_tracking_result(
+                _tracking_result_with_pose(t, (0.60, 0.60), "two_fingers")
+            )
+            t += config.m2_gesture.debounce_s + 0.05
+            window.process_tracking_result(
+                _tracking_result_with_pose(t, (0.60, 0.60), "two_fingers")
+            )
+        else:
+            t += 0.10
+            window.process_tracking_result(_tracking_result(t, (0.30, 0.35)))
+            QTest.keyPress(window, Qt.Key.Key_Space)
+            t += 0.05
+            window.process_tracking_result(_tracking_result(t, (0.30, 0.35)))
+            t += 0.20
+            window.process_tracking_result(_tracking_result(t, (0.60, 0.60)))
+            QTest.keyRelease(window, Qt.Key.Key_Space)
+            t += 0.05
+            window.process_tracking_result(_tracking_result(t, (0.60, 0.60)))
+            QTest.keyPress(window, Qt.Key.Key_Return)
+            t += 0.05
+            window.process_tracking_result(_tracking_result(t, (0.60, 0.60)))
+
+    try:
+        runner = window.experiment_runner_widget
+        runner.participant_input.setText("P00")
+        runner.start_button.click()
+        assert session.view.state is RunnerState.PRE_BLOCK
+
+        expected_order = list(session.schedule.mechanism_order) if session.schedule else []
+        assert expected_order == ["M1", "M2", "M3"]
+
+        for block_idx, expected_mech in enumerate(expected_order, start=1):
+            assert session.view.state is RunnerState.PRE_BLOCK
+            assert window.active_mechanism_id.value == expected_mech
+
+            runner.pre_borg_form.set_value(float(block_idx))
+            runner.pre_borg_form.submit_button.click()
+            runner.begin_block_button.click()
+            assert session.view.state is RunnerState.WARM_UP
+
+            for _ in range(4):
+                _commit_char_for_active_mechanism()
+            assert session.view.state is RunnerState.FORMAL_CODES
+
+            for char_idx in range(16):
+                _commit_char_for_active_mechanism(
+                    press_facilitator_mid_stroke=(block_idx == 1 and char_idx == 0)
+                )
+
+            assert session.view.state is RunnerState.POST_BLOCK
+            runner.post_borg_form.set_value(float(block_idx + 1))
+            runner.post_borg_form.submit_button.click()
+            runner.nasa_tlx_form.set_values(
+                {
+                    "mental": 25.0,
+                    "physical": 35.0,
+                    "temporal": 20.0,
+                    "performance": 30.0,
+                    "effort": 40.0,
+                    "frustration": 15.0,
+                }
+            )
+            runner.nasa_tlx_form.submit_button.click()
+
+        assert session.view.state is RunnerState.END_SESSION
+        for q_idx in range(1, 11):
+            runner.sus_ranking_form.set_sus_answer(q_idx, 5 if q_idx % 2 == 1 else 1)
+        runner.sus_ranking_form.set_ranking("M3", "M2", "M1")
+
+        # Typing Space and 'R' inside QPlainTextEdit comment box must work without hijacking!
+        comment_box = runner.sus_ranking_form.comment_edit
+        comment_box.setFocus()
+        qt_app.processEvents()
+        QTest.keyClicks(comment_box, "R OK ")
+        assert "R OK" in runner.sus_ranking_form.comment()
+        runner.sus_ranking_form.submit_button.click()
+
+        assert session.view.state is RunnerState.FINISHED
+
+        # Verify all 3 clean CSV files on tmp_path!
+        with official_path.open(encoding="utf-8", newline="") as csv_file:
+            telemetry_rows = list(csv.DictReader(csv_file))
+        assert len(telemetry_rows) == 48
+        assert tuple(telemetry_rows[0]) == TELEMETRY_CSV_COLUMNS
+        assert telemetry_rows[0]["obs_false_start"] == "1"
+        assert telemetry_rows[0]["obs_false_end"] == "1"
+        assert "technical_incident" in telemetry_rows[0]["notes"]
+
+        block_q_rows = read_block_questionnaires(tmp_path / "block_questionnaires.csv")
+        assert len(block_q_rows) == 3
+        assert [row.mechanism for row in block_q_rows] == ["M1", "M2", "M3"]
+
+        summary_rows = read_session_summaries(tmp_path / "session_summary.csv")
+        assert len(summary_rows) == 1
+        assert summary_rows[0].participant_id == "P00"
+        assert summary_rows[0].sus_score == 100.0
+        assert (summary_rows[0].rank_1st, summary_rows[0].rank_2nd, summary_rows[0].rank_3rd) == (
+            "M3",
+            "M2",
+            "M1",
+        )
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_main_window_experiment_runner_hotkeys_focus_tick_and_m3_form_isolation(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    import pytest
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtGui import QKeyEvent
+
+    from airwriting.core.trajectory import CharacterSample
+    from airwriting.experiment.runner_session import RunnerState
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.main_window import AppMode, DemoMechanismId
+
+    class TargetRecognizer:
+        def __init__(self) -> None:
+            self.window: MainWindow | None = None
+
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample, k
+            assert self.window is not None
+            session = self.window.experiment_session()
+            assert session is not None
+            return [Prediction(session.view.target_char, 95.0)]
+
+    config = load_config(overrides={"experiment": {"rest_duration_s": 120.0}})
+    recognizer = TargetRecognizer()
+    window = MainWindow(config, auto_start=False)
+    recognizer.window = window
+
+    t = 0.0
+    official_path = tmp_path / "telemetry.csv"
+    session = window.configure_experiment(
+        official_path,
+        recognizer=recognizer,
+        clock=lambda: t,
+    )
+
+    # enable_questionnaires=False must reject explicit paths without closing the active session.
+    with pytest.raises(ValueError, match="enable_questionnaires=False"):
+        window.configure_experiment(
+            tmp_path / "other.csv",
+            block_questionnaires_path=tmp_path / "other_bq.csv",
+            enable_questionnaires=False,
+            recognizer=recognizer,
+        )
+    assert window.experiment_session() is session
+
+    window.show()
+    window.experiment_mode_button.click()
+    assert window.app_mode is AppMode.EXPERIMENT_RUNNER
+    assert not window._undo_shortcut.isEnabled()
+    assert not window._clear_shortcut.isEnabled()
+    assert not window._backspace_shortcut.isEnabled()
+    qt_app.processEvents()
+
+    runner = window.experiment_runner_widget
+    try:
+        # P05 schedules M3 as its very first mechanism block!
+        runner.participant_input.setText("P05")
+        runner.start_button.click()
+        assert session.view.state is RunnerState.PRE_BLOCK
+        assert window.active_mechanism_id is DemoMechanismId.M3
+
+        # 1. In PRE_BLOCK with M3 loaded, Space on Borg radio/submit must NOT be hijacked by M3,
+        #    and 200ms runner tick must NOT wipe partial user input.
+        runner.pre_borg_form.set_value(2.0)
+        window._tick_runner()
+        assert runner.pre_borg_form.value() == 2.0
+
+        submit_btn = runner.pre_borg_form.submit_button
+        submit_btn.setFocus()
+        qt_app.processEvents()
+        QTest.keyClick(submit_btn, Qt.Key.Key_Space)
+        assert session.view.borg_pre_done is True
+
+        runner.begin_block_button.click()
+        assert session.view.state is RunnerState.WARM_UP
+
+        # 2. Sending F1/F2 to child runner widget counts ONCE each (no double-counting).
+        QTest.keyPress(runner, Qt.Key.Key_F1)
+        QTest.keyPress(runner, Qt.Key.Key_F2)
+        assert session.view.obs_false_start == 1
+        assert session.view.obs_false_end == 1
+
+        # 3. Focusing facilitator_note_input allows typing 'r' and space without hijacking,
+        #    and pressing F3 records once, clears input, and releases focus back to M3 writing!
+        runner.facilitator_note_input.setFocus()
+        qt_app.processEvents()
+        QTest.keyClicks(runner.facilitator_note_input, "r ok ")
+        assert session.view.attempt_no == 1
+        assert runner.facilitator_note_input.text() == "r ok "
+        assert runner.facilitator_note_input.hasFocus()
+
+        QTest.keyPress(runner.facilitator_note_input, Qt.Key.Key_F3)
+        assert session.view.obs_note_count == 1
+        assert runner.facilitator_note_input.text() == ""
+        assert not runner.facilitator_note_input.hasFocus()
+
+        # Participant M3 Space hold works immediately after F3 without needing a mouse click!
+        t += 0.1
+        window.process_tracking_result(_tracking_result(t, (0.3, 0.3)))
+        QTest.keyPress(runner, Qt.Key.Key_Space)
+        t += 0.05
+        window.process_tracking_result(_tracking_result(t, (0.3, 0.3)))
+        t += 0.1
+        window.process_tracking_result(_tracking_result(t, (0.5, 0.5)))
+        assert window.interaction_snapshot is not None
+        assert window.interaction_snapshot.state is InteractionState.INKING
+        QTest.keyRelease(runner, Qt.Key.Key_Space)
+        t += 0.1
+        window.process_tracking_result(_tracking_result(t, (0.5, 0.5)))
+        QTest.keyPress(runner, Qt.Key.Key_Return)
+        t += 0.1
+        window.process_tracking_result(_tracking_result(t, (0.5, 0.5)))
+
+        # Complete remaining 19 trials of Block 1 (3 warm-up + 16 formal).
+        for _ in range(19):
+            t += 0.1
+            window.process_tracking_result(_tracking_result(t, (0.3, 0.3)))
+            QTest.keyPress(window, Qt.Key.Key_Space)
+            t += 0.05
+            window.process_tracking_result(_tracking_result(t, (0.3, 0.3)))
+            t += 0.1
+            window.process_tracking_result(_tracking_result(t, (0.6, 0.6)))
+            QTest.keyRelease(window, Qt.Key.Key_Space)
+            t += 0.1
+            window.process_tracking_result(_tracking_result(t, (0.6, 0.6)))
+            QTest.keyPress(window, Qt.Key.Key_Return)
+            t += 0.1
+            window.process_tracking_result(_tracking_result(t, (0.6, 0.6)))
+
+        assert session.view.state is RunnerState.POST_BLOCK
+        assert window.active_mechanism_id is DemoMechanismId.M3
+
+        # 4. During POST_BLOCK countdown: ticking updates timer without wiping partial forms
+        #    or collapsing an open inline skip confirmation bar, and held arrow keys on NASA-TLX
+        #    sliders are NOT swallowed by M3 eventFilter!
+        runner.skip_rest_button.click()
+        assert runner.skip_confirm_bar.isVisible()
+        runner.post_borg_form.set_value(4.0)
+        t += 10.0
+        window._tick_runner()
+        assert runner.rest_countdown_label.text() == "Nghỉ giữa block: 01:50"
+        assert runner.skip_confirm_bar.isVisible()
+        assert runner.post_borg_form.value() == 4.0
+
+        runner.post_borg_form.submit_button.click()
+        mental_slider = runner.nasa_tlx_form.sliders["mental"]
+        initial_val = mental_slider.value()
+        auto_right = QKeyEvent(
+            QEvent.Type.KeyPress,
+            Qt.Key.Key_Right,
+            Qt.KeyboardModifier.NoModifier,
+            "",
+            True,
+            1,
+        )
+        assert not window.eventFilter(mental_slider, auto_right)
+        mental_slider.event(auto_right)
+        assert mental_slider.value() > initial_val
+
+        # Trigger indicator timer and ensure MainWindow.closeEvent stops it cleanly.
+        runner._flash_facilitator("check")
+        assert runner._indicator_timer.isActive()
+    finally:
+        window.close()
+        qt_app.processEvents()
+    assert not runner._indicator_timer.isActive()
