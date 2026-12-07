@@ -1,5 +1,14 @@
 """Experiment scheduling, anomaly detection, questionnaires, and telemetry CSV utilities."""
 
+from airwriting.experiment.aggregate import (
+    PARTICIPANT_MECHANISM_CHARTYPE_COLUMNS,
+    PARTICIPANT_MECHANISM_COLUMNS,
+    AggregationResult,
+    IntegrityIssue,
+    SyntheticDatasetResult,
+    aggregate_experiment_data,
+    generate_synthetic_dataset,
+)
 from airwriting.experiment.questionnaires import (
     BLOCK_QUESTIONNAIRE_COLUMNS,
     NASA_TLX_SUBSCALES,
@@ -37,27 +46,34 @@ from airwriting.experiment.telemetry import (
 )
 
 __all__ = [
+    "AggregationResult",
     "AnomalyDetectionConfig",
     "BALANCED_PERMUTATIONS",
     "BLOCK_QUESTIONNAIRE_COLUMNS",
     "BlockQuestionnaireResponse",
     "CodeBlock",
+    "IntegrityIssue",
     "MechanismBlockSchedule",
     "NASA_TLX_SUBSCALES",
+    "PARTICIPANT_MECHANISM_CHARTYPE_COLUMNS",
+    "PARTICIPANT_MECHANISM_COLUMNS",
     "ParticipantSchedule",
     "SESSION_SUMMARY_COLUMNS",
     "SessionSummaryResponse",
+    "SyntheticDatasetResult",
     "TELEMETRY_CSV_COLUMNS",
     "TelemetryCsvWriter",
     "TrialRecord",
     "TrialTelemetryTracker",
     "VALID_MECHANISMS",
+    "aggregate_experiment_data",
     "append_block_questionnaire",
     "append_session_summary",
     "compute_delta_borg",
     "compute_nasa_tlx_total",
     "compute_sus_score",
     "generate_participant_schedule",
+    "generate_synthetic_dataset",
     "is_false_end_break",
     "is_false_start_stroke",
     "is_premature_commit_false_end",
