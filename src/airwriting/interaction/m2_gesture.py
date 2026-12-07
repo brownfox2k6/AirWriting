@@ -22,13 +22,23 @@ def _is_finite_number(value: float) -> bool:
 class M2GestureMechanism:
     """Ink with one finger, lift with two, and commit by holding an open palm."""
 
-    def __init__(self, config: AppConfig, *, aspect_ratio: float = 1.0) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        aspect_ratio: float = 1.0,
+        unknown_grace_s: float = 0.18,
+    ) -> None:
+        if not _is_finite_number(unknown_grace_s) or unknown_grace_s < 0.0:
+            raise ValueError(f"unknown_grace_s must be finite and >= 0.0, got {unknown_grace_s}")
         self._config = config
         self._debouncer = PoseDebouncer(debounce_s=config.m2_gesture.debounce_s)
         self._buffer = StrokeCanvasBuffer()
         self._recent_points: list[TrajectoryPoint] = []
         self._inking = False
         self._commit_started_at: float | None = None
+        self._unknown_since: float | None = None
+        self._unknown_grace_s = float(unknown_grace_s)
         self._aspect_ratio = 1.0
         self.set_aspect_ratio(aspect_ratio)
 
@@ -162,6 +172,7 @@ class M2GestureMechanism:
             self._finish_active_stroke()
             self._debouncer.reset()
             self._commit_started_at = None
+            self._unknown_since = None
             return self._snapshot(InteractionState.OUT_OF_RANGE, None)
 
         cursor = (float(point[0]), float(point[1]))
@@ -175,14 +186,17 @@ class M2GestureMechanism:
             if self._inking:
                 self._finish_active_stroke()
             self._commit_started_at = None
+            self._unknown_since = None
             return self._snapshot(self._idle_state(), cursor)
 
         if stable_pose is HandPose.ONE_FINGER:
             self._commit_started_at = None
+            self._unknown_since = None
             self._record_point(cursor[0], cursor[1], float(timestamp_s))
             return self._snapshot(InteractionState.INKING, cursor)
 
         if stable_pose is HandPose.TWO_FINGERS:
+            self._unknown_since = None
             if self._inking:
                 self._finish_active_stroke(
                     trim_after_s=float(timestamp_s) - self._debouncer.debounce_s
@@ -191,6 +205,7 @@ class M2GestureMechanism:
             return self._snapshot(self._idle_state(), cursor)
 
         if stable_pose is HandPose.OPEN_PALM:
+            self._unknown_since = None
             if self._inking:
                 self._finish_active_stroke(
                     trim_after_s=float(timestamp_s) - self._debouncer.debounce_s
@@ -207,8 +222,18 @@ class M2GestureMechanism:
                 return self._commit(cursor)
             return self._snapshot(InteractionState.COMMIT_HOLD, cursor, progress=progress)
 
+        # Brief UNKNOWN dropouts (e.g., hand tilt/lighting blink) stay inside grace window.
         if self._inking:
-            self._finish_active_stroke()
+            ts_f = float(timestamp_s)
+            if self._unknown_since is None:
+                self._unknown_since = ts_f
+            if ts_f - self._unknown_since + 1e-9 < self._unknown_grace_s:
+                self._commit_started_at = None
+                return self._snapshot(InteractionState.INKING, cursor)
+            self._finish_active_stroke(
+                trim_after_s=self._unknown_since - self._debouncer.debounce_s
+            )
+            self._unknown_since = None
         self._commit_started_at = None
         return self._snapshot(self._idle_state(), cursor)
 
@@ -219,6 +244,7 @@ class M2GestureMechanism:
             self._recent_points.clear()
             self._inking = False
             self._commit_started_at = None
+            self._unknown_since = None
             self._debouncer.reset()
         return removed
 
@@ -228,6 +254,7 @@ class M2GestureMechanism:
         self._recent_points.clear()
         self._inking = False
         self._commit_started_at = None
+        self._unknown_since = None
         self._debouncer.reset()
 
     def reset(self) -> None:

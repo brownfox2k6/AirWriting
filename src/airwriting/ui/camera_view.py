@@ -484,19 +484,34 @@ class CameraViewWidget(QWidget):
         badge_font.setBold(True)
         painter.setFont(badge_font)
 
-        badge_width = min(250, max(120, video_rect.width - 16))
+        badge_width = min(290, max(140, video_rect.width - 16))
         badge_rect = QRect(video_rect.x + 8, video_rect.bottom - 30, badge_width, 22)
-        painter.fillRect(badge_rect, QColor(18, 20, 24, 185))
+        painter.fillRect(badge_rect, QColor(15, 23, 42, 200))
 
-        pose_colors = {
-            HandPose.ONE_FINGER: QColor(0, 220, 130),
-            HandPose.TWO_FINGERS: QColor(250, 204, 21),
-            HandPose.OPEN_PALM: QColor(96, 165, 250),
-            HandPose.UNKNOWN: QColor(180, 188, 200),
+        snap = self._interaction_snapshot
+        if (
+            self._hand_pose is HandPose.OPEN_PALM
+            and snap is not None
+            and snap.state is InteractionState.COMMIT_HOLD
+            and snap.progress > 0.0
+        ):
+            fill_w = max(2, round((badge_width - 2) * min(1.0, snap.progress)))
+            painter.fillRect(
+                QRect(badge_rect.x() + 1, badge_rect.y() + 1, fill_w, badge_rect.height() - 2),
+                QColor(245, 158, 11, 90),
+            )
+
+        pose_styles = {
+            HandPose.ONE_FINGER: (QColor(0, 220, 130), "1 ngón — ĐANG VIẾT"),
+            HandPose.TWO_FINGERS: (QColor(56, 189, 248), "2 ngón — NHẤC BÚT"),
+            HandPose.OPEN_PALM: (QColor(245, 158, 11), "Xòe 5 ngón — GIỮ ĐỂ CHỐT"),
+            HandPose.UNKNOWN: (QColor(180, 188, 200), "Không xác định"),
         }
-        painter.setPen(pose_colors[self._hand_pose])
+        color, label = pose_styles[self._hand_pose]
+        painter.setPen(QPen(color, 1))
+        painter.drawRect(badge_rect)
         painter.drawText(
             badge_rect,
             Qt.AlignmentFlag.AlignCenter,
-            f"DÁNG TAY: {self._hand_pose.display_label}",
+            f"DÁNG TAY: {label}",
         )

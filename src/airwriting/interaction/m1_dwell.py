@@ -61,16 +61,30 @@ class M1DwellMechanism:
         self,
         config: AppConfig | M1DwellConfig,
         *,
+        aspect_ratio: float = 1.0,
         buffer: StrokeCanvasBuffer | None = None,
     ) -> None:
         self._app_config: AppConfig | None = config if isinstance(config, AppConfig) else None
         self._dwell_config: M1DwellConfig = _extract_dwell_config(config)
         self._buffer: StrokeCanvasBuffer = buffer if buffer is not None else StrokeCanvasBuffer()
+        self._aspect_ratio: float = 1.0
+        self.set_aspect_ratio(aspect_ratio)
         self._inking: bool = False
         self._dwell_anchor: tuple[float, float] | None = None
         self._dwell_started_at: float | None = None
         self._awaiting_rearm_exit: bool = False
         self._waiting_since: float | None = None
+
+    @property
+    def aspect_ratio(self) -> float:
+        """ROI width-to-height ratio used to keep dwell distance physically isotropic."""
+        return self._aspect_ratio
+
+    def set_aspect_ratio(self, aspect_ratio: float) -> None:
+        """Update ROI width-to-height aspect ratio (`> 0.0`)."""
+        if not _is_finite_number(aspect_ratio) or aspect_ratio <= 0.0:
+            raise ValueError(f"aspect_ratio must be finite and > 0.0, got {aspect_ratio!r}")
+        self._aspect_ratio = float(aspect_ratio)
 
     @property
     def name(self) -> str:
@@ -216,7 +230,7 @@ class M1DwellMechanism:
             return self._waiting_snapshot_or_commit(cursor, timestamp_s, cfg)
 
         ax, ay = self._dwell_anchor
-        distance = math.hypot(rx - ax, ry - ay)
+        distance = math.hypot((rx - ax) * self._aspect_ratio, ry - ay)
 
         if distance > cfg.dwell_radius:
             self._dwell_anchor = cursor
@@ -260,7 +274,7 @@ class M1DwellMechanism:
             return self._snapshot(InteractionState.INKING, cursor_roi=cursor, progress=0.0)
 
         ax, ay = self._dwell_anchor
-        distance = math.hypot(rx - ax, ry - ay)
+        distance = math.hypot((rx - ax) * self._aspect_ratio, ry - ay)
 
         if distance > cfg.dwell_radius:
             self._buffer.append_point(rx, ry, timestamp_s)

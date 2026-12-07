@@ -47,18 +47,18 @@ class HandPose(StrEnum):
         return labels[self]
 
 
-def _dist2d(a: Landmark3D, b: Landmark3D) -> float:
-    return math.hypot(a[0] - b[0], a[1] - b[1])
+def _dist3d(a: Landmark3D, b: Landmark3D) -> float:
+    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
 
 
-def _cos_angle(a: Landmark3D, vertex: Landmark3D, b: Landmark3D) -> float | None:
-    v1x, v1y = vertex[0] - a[0], vertex[1] - a[1]
-    v2x, v2y = b[0] - vertex[0], b[1] - vertex[1]
-    norm1 = math.hypot(v1x, v1y)
-    norm2 = math.hypot(v2x, v2y)
+def _cos_angle_3d(a: Landmark3D, vertex: Landmark3D, b: Landmark3D) -> float | None:
+    v1x, v1y, v1z = vertex[0] - a[0], vertex[1] - a[1], vertex[2] - a[2]
+    v2x, v2y, v2z = b[0] - vertex[0], b[1] - vertex[1], b[2] - vertex[2]
+    norm1 = math.sqrt(v1x * v1x + v1y * v1y + v1z * v1z)
+    norm2 = math.sqrt(v2x * v2x + v2y * v2y + v2z * v2z)
     if norm1 < _EPS or norm2 < _EPS:
         return None
-    return (v1x * v2x + v1y * v2y) / (norm1 * norm2)
+    return (v1x * v2x + v1y * v2y + v1z * v2z) / (norm1 * norm2)
 
 
 def _classify_finger(
@@ -73,12 +73,12 @@ def _classify_finger(
     pip = landmarks[pip_idx]
     tip = landmarks[tip_idx]
 
-    wrist_to_pip = _dist2d(wrist, pip)
+    wrist_to_pip = _dist3d(wrist, pip)
     if wrist_to_pip < _EPS:
         return None
-    ratio = _dist2d(wrist, tip) / wrist_to_pip
-    tip_to_mcp_norm = _dist2d(mcp, tip) / palm_scale
-    cos_bend = _cos_angle(mcp, pip, tip)
+    ratio = _dist3d(wrist, tip) / wrist_to_pip
+    tip_to_mcp_norm = _dist3d(mcp, tip) / palm_scale
+    cos_bend = _cos_angle_3d(mcp, pip, tip)
     if cos_bend is None:
         return None
 
@@ -90,11 +90,11 @@ def _classify_finger(
 
 
 def _classify_thumb(landmarks: Sequence[Landmark3D], palm_scale: float) -> bool | None:
-    ip_to_pinky = _dist2d(landmarks[THUMB_IP], landmarks[PINKY_MCP])
+    ip_to_pinky = _dist3d(landmarks[THUMB_IP], landmarks[PINKY_MCP])
     if ip_to_pinky < _EPS:
         return None
-    thumb_ratio = _dist2d(landmarks[THUMB_TIP], landmarks[PINKY_MCP]) / ip_to_pinky
-    tip_to_index_norm = _dist2d(landmarks[THUMB_TIP], landmarks[INDEX_MCP]) / palm_scale
+    thumb_ratio = _dist3d(landmarks[THUMB_TIP], landmarks[PINKY_MCP]) / ip_to_pinky
+    tip_to_index_norm = _dist3d(landmarks[THUMB_TIP], landmarks[INDEX_MCP]) / palm_scale
 
     if thumb_ratio >= 1.12 and tip_to_index_norm >= 0.40:
         return True
@@ -108,16 +108,18 @@ def classify_hand_pose(
     *,
     aspect_ratio: float = 1.0,
 ) -> HandPose:
-    """Classify 21 MediaPipe 2D landmarks into `ONE_FINGER`, `TWO_FINGERS`, `OPEN_PALM`."""
+    """Classify 21 MediaPipe 3D landmarks into `ONE_FINGER`, `TWO_FINGERS`, `OPEN_PALM`."""
     if aspect_ratio <= 0.0:
         raise ValueError(f"aspect_ratio must be > 0.0, got {aspect_ratio}")
     if landmarks is None or len(landmarks) != EXPECTED_HAND_LANDMARKS:
         return HandPose.UNKNOWN
 
     isotropic: Sequence[Landmark3D] = (
-        [(x * aspect_ratio, y, z) for x, y, z in landmarks] if aspect_ratio != 1.0 else landmarks
+        [(x * aspect_ratio, y, z * aspect_ratio) for x, y, z in landmarks]
+        if aspect_ratio != 1.0
+        else landmarks
     )
-    palm_scale = _dist2d(isotropic[WRIST], isotropic[MIDDLE_MCP])
+    palm_scale = _dist3d(isotropic[WRIST], isotropic[MIDDLE_MCP])
     if palm_scale < _EPS:
         return HandPose.UNKNOWN
 
@@ -126,21 +128,10 @@ def classify_hand_pose(
     )
     thumb_ext = _classify_thumb(isotropic, palm_scale)
 
-    if (
-        thumb_ext is not True
-        and index_ext is True
-        and middle_ext is False
-        and ring_ext is False
-        and pinky_ext is False
-    ):
+    # Relaxed thumb is allowed while writing (1 finger) or lifting (2 fingers).
+    if index_ext is True and middle_ext is False and ring_ext is not True and pinky_ext is not True:
         return HandPose.ONE_FINGER
-    if (
-        thumb_ext is not True
-        and index_ext is True
-        and middle_ext is True
-        and ring_ext is False
-        and pinky_ext is False
-    ):
+    if index_ext is True and middle_ext is True and ring_ext is not True and pinky_ext is not True:
         return HandPose.TWO_FINGERS
     if (
         thumb_ext is True

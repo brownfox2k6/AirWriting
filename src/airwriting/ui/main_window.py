@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
+from typing import Literal
 
 from PyQt6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCloseEvent, QImage, QKeyEvent, QKeySequence, QShortcut
@@ -290,6 +292,22 @@ class MainWindow(QMainWindow):
         self.settings_toggle_button.setChecked(False)
         self.settings_toggle_button.toggled.connect(self._set_threshold_panel_visible)
 
+        self.mobilenet_model_button = QPushButton("MobileNetV3", parent=self)
+        self.dollar_p_model_button = QPushButton("$P", parent=self)
+        self._model_buttons: dict[Literal["dollar_p", "mobilenet_v3"], QPushButton] = {
+            "mobilenet_v3": self.mobilenet_model_button,
+            "dollar_p": self.dollar_p_model_button,
+        }
+        self._model_group = QButtonGroup(self)
+        self._model_group.setExclusive(True)
+        for model_id, button in self._model_buttons.items():
+            button.setCheckable(True)
+            button.setChecked(model_id == config.recognition.active_model)
+            self._model_group.addButton(button)
+            button.clicked.connect(
+                lambda _checked=False, mid=model_id: self.select_recognition_model(mid)
+            )
+
         self.lab_lookup_panel = LabLookupPanel(
             self._lab_catalog,
             touchless_only=True,
@@ -457,6 +475,10 @@ class MainWindow(QMainWindow):
         drawer_row_2.addWidget(self.m2_button)
         drawer_row_2.addWidget(self.m3_button)
         drawer_row_2.addWidget(self.settings_toggle_button)
+        model_label = QLabel("Nhận diện:", parent=self._facilitator_drawer)
+        drawer_row_2.addWidget(model_label)
+        drawer_row_2.addWidget(self.mobilenet_model_button)
+        drawer_row_2.addWidget(self.dollar_p_model_button)
         drawer_row_2.addStretch(1)
 
         drawer_layout.addLayout(drawer_row_1)
@@ -644,8 +666,12 @@ class MainWindow(QMainWindow):
         guide = get_mechanism_guide(self._active_mechanism_id, config=self._config)
         self.instruction_body_label.setText(guide.formatted_summary())
         self.compact_hint_label.setText(guide.compact_hint())
+        model_label = (
+            "MobileNetV3" if self._config.recognition.active_model == "mobilenet_v3" else "$P"
+        )
         self.mechanism_badge_label.setText(
-            f"{self._active_mechanism_id.short_label} • Tay {self._handedness.display_label}"
+            f"{self._active_mechanism_id.short_label} • "
+            f"Tay {self._handedness.display_label} • {model_label}"
         )
 
     def _sync_lab_lookup(
@@ -1103,10 +1129,22 @@ class MainWindow(QMainWindow):
 
     def _create_mechanism(self, mechanism_id: DemoMechanismId) -> InteractionMechanism:
         if mechanism_id is DemoMechanismId.M1:
-            return M1DwellMechanism(self._config)
+            return M1DwellMechanism(self._config, aspect_ratio=self._live_roi_aspect_ratio())
         if mechanism_id is DemoMechanismId.M2:
             return M2GestureMechanism(self._config, aspect_ratio=self._frame_aspect_ratio)
         return M3SpacebarMechanism(self._config)
+
+    def select_recognition_model(self, model_id: Literal["dollar_p", "mobilenet_v3"]) -> None:
+        """Hot-swap the active recognition model inside the Facilitator Drawer."""
+        if model_id not in self._model_buttons:
+            raise ValueError(f"Unsupported recognition model id: {model_id!r}")
+        if model_id == self._config.recognition.active_model:
+            return
+        updated_recognition = replace(self._config.recognition, active_model=model_id)
+        updated_config = replace(self._config, recognition=updated_recognition)
+        self.apply_config(updated_config)
+        model_label = "MobileNetV3" if model_id == "mobilenet_v3" else "$P"
+        self._show_feedback(f"Đã chuyển mô hình nhận diện: {model_label}")
 
     def select_mechanism(self, mechanism_id: DemoMechanismId) -> InteractionMechanism:
         """Hot-swap between M1, M2, and M3 cleanly, resetting strokes & updating the guide."""
@@ -1152,6 +1190,10 @@ class MainWindow(QMainWindow):
             and not self._custom_recognizer_injected
         ):
             self._recognizer = None
+        for model_id, button in self._model_buttons.items():
+            blocker = QSignalBlocker(button)
+            button.setChecked(model_id == config.recognition.active_model)
+            del blocker
         self.threshold_panel.set_config(config)
         self.xai_panel.set_config(config)
         self.data_collector_widget.set_config(config)
@@ -1349,7 +1391,9 @@ class MainWindow(QMainWindow):
     def process_tracking_result(self, result: TrackingResult) -> InteractionSnapshot | None:
         """Advance tracking display, virtual dwell buttons, and the interaction mechanism."""
         self._set_tracking_result(result)
-        if isinstance(self._interaction_mechanism, M2GestureMechanism):
+        if isinstance(self._interaction_mechanism, M1DwellMechanism):
+            self._interaction_mechanism.set_aspect_ratio(self._live_roi_aspect_ratio())
+        elif isinstance(self._interaction_mechanism, M2GestureMechanism):
             self._interaction_mechanism.set_aspect_ratio(self._frame_aspect_ratio)
         raw_pose = classify_hand_pose(result.landmarks, aspect_ratio=self._frame_aspect_ratio)
         stable_pose = self._pose_debouncer.update(raw_pose, result.timestamp)

@@ -11,7 +11,9 @@ from airwriting.recognition.base import Recognizer
 from airwriting.recognition.dollar_p import DollarPRecognizer
 from airwriting.recognition.starter_templates import load_recognition_templates
 
-DEFAULT_MOBILENET_CHECKPOINT = Path("models") / "mobilenet_v3_small.pt"
+DEFAULT_MOBILENET_CHECKPOINT = (
+    Path(__file__).resolve().parents[3] / "models" / "mobilenet_v3_small.pt"
+)
 
 
 def create_recognizer(

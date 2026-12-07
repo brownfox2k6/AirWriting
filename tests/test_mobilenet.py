@@ -209,3 +209,43 @@ def test_training_rejects_writer_leakage_in_direct_dataset_split(tmp_path) -> No
             tmp_path / "model.pt",
             pretrained_backbone=False,
         )
+
+
+def test_render_emnist_glyph_like_trajectory_is_deterministic_and_colored() -> None:
+    import numpy as np
+
+    from airwriting.recognition.train_emnist import _render_emnist_glyph_like_trajectory
+
+    glyph = np.zeros((28, 28), dtype=np.uint8)
+    glyph[6:22, 6:10] = 255
+    glyph[12:16, 6:22] = 255
+    glyph[6:22, 18:22] = 255
+
+    render_cfg = RenderConfig()
+    img_a = _render_emnist_glyph_like_trajectory(
+        glyph, np.random.default_rng(123), render_cfg, augment=True
+    )
+    img_b = _render_emnist_glyph_like_trajectory(
+        glyph, np.random.default_rng(123), render_cfg, augment=True
+    )
+
+    assert img_a.shape == (128, 128, 3)
+    assert img_a.dtype == np.uint8
+    assert np.array_equal(img_a, img_b)
+    assert int(img_a.max()) > 128
+
+
+def test_default_mobilenet_checkpoint_path_is_cwd_independent_and_restores_threads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from airwriting.recognition.factory import DEFAULT_MOBILENET_CHECKPOINT, create_recognizer
+
+    assert DEFAULT_MOBILENET_CHECKPOINT.is_absolute()
+    assert DEFAULT_MOBILENET_CHECKPOINT.exists()
+
+    prev_threads = torch.get_num_threads()
+    monkeypatch.chdir(tmp_path)
+    recognizer = create_recognizer(load_config())
+    preds = recognizer.predict_top_k(_sample("0", "cwd_test"), k=3)
+    assert len(preds) == 3
+    assert torch.get_num_threads() == prev_threads

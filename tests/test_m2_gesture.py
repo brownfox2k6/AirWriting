@@ -280,3 +280,32 @@ def test_tracking_loss_restarts_commit_hold_after_reentry(
     assert waiting.progress == pytest.approx(0.96)
     committed = _update(mechanism, 0.3, 0.3, 5.25, 5.0)
     assert committed.state is InteractionState.COMMITTED
+
+
+def test_brief_unknown_flicker_keeps_stroke_while_sustained_unknown_finishes_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pose_classifier(monkeypatch)
+    config = load_config(overrides={"m2_gesture": {"debounce_s": 0.0}})
+    mechanism = M2GestureMechanism(config, unknown_grace_s=0.18)
+
+    _update(mechanism, 0.2, 0.2, 0.00, 1.0)
+    _update(mechanism, 0.3, 0.3, 0.10, 1.0)
+
+    # Brief UNKNOWN (< 0.18s) keeps INKING active and resumes cleanly on ONE_FINGER
+    flicker = _update(mechanism, 0.35, 0.35, 0.15, 0.0)
+    assert flicker.state is InteractionState.INKING
+    assert flicker.completed_strokes == ()
+
+    resumed = _update(mechanism, 0.45, 0.45, 0.25, 1.0)
+    assert resumed.state is InteractionState.INKING
+    assert resumed.completed_strokes == ()
+
+    # Sustained UNKNOWN (>= 0.18s) finalizes the single continuous stroke cleanly
+    _update(mechanism, 0.50, 0.50, 0.30, 0.0)
+    still_waiting = _update(mechanism, 0.52, 0.52, 0.42, 0.0)
+    assert still_waiting.state is InteractionState.INKING
+    ended = _update(mechanism, 0.55, 0.55, 0.49, 0.0)
+    assert ended.state is InteractionState.WAITING_NEXT_STROKE
+    assert len(ended.completed_strokes) == 1
+    assert ended.completed_strokes[0].points[-1].x == pytest.approx(0.45)

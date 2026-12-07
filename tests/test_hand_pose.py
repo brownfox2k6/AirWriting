@@ -110,10 +110,12 @@ def test_classify_hand_pose_returns_unknown_for_intermediate_and_invalid_inputs(
     )
     degenerate_palm = [(0.5, 0.5, 0.0) for _ in range(21)]
 
+    # Relaxed thumb is allowed for natural 1-finger inking and 2-finger pen-up
+    assert classify_hand_pose(thumb_and_index) is HandPose.ONE_FINGER
+    assert classify_hand_pose(thumb_index_middle) is HandPose.TWO_FINGERS
+
     assert classify_hand_pose(fist) is HandPose.UNKNOWN
     assert classify_hand_pose(three_fingers) is HandPose.UNKNOWN
-    assert classify_hand_pose(thumb_and_index) is HandPose.UNKNOWN
-    assert classify_hand_pose(thumb_index_middle) is HandPose.UNKNOWN
     assert classify_hand_pose(four_fingers_no_thumb) is HandPose.UNKNOWN
     assert classify_hand_pose(deadzone_index) is HandPose.UNKNOWN
     assert classify_hand_pose(None) is HandPose.UNKNOWN
@@ -122,6 +124,16 @@ def test_classify_hand_pose_returns_unknown_for_intermediate_and_invalid_inputs(
 
     with pytest.raises(ValueError):
         classify_hand_pose(fist, aspect_ratio=0.0)
+
+
+def test_classify_hand_pose_handles_3d_depth_tilt_toward_camera() -> None:
+    """Index finger tilted forward in z (foreshortened in 2D) still classifies via 3D landmarks."""
+    tilted = _build_hand_landmarks(thumb=True, index=True)
+    # Tilted forward toward camera: 2D y foreshortens while -z captures depth extension
+    tilted[6] = (0.46, 0.535, -0.05)  # PIP
+    tilted[7] = (0.46, 0.520, -0.09)  # DIP
+    tilted[8] = (0.46, 0.510, -0.125)  # TIP
+    assert classify_hand_pose(tilted, aspect_ratio=16.0 / 9.0) is HandPose.ONE_FINGER
 
 
 def test_classify_hand_pose_compensates_for_widescreen_aspect_ratio() -> None:

@@ -1785,13 +1785,11 @@ def test_main_window_live_recognition_top3_replacement_dwell_and_model_swap(
 
     swap_window = MainWindow(config, recognizer_factory=_factory, auto_start=False)
     assert swap_window.recognizer is not None
-    assert created_models == ["dollar_p"]
+    assert created_models == ["mobilenet_v3"]
 
-    swap_window.apply_config(
-        load_config(overrides={"recognition": {"active_model": "mobilenet_v3"}})
-    )
+    swap_window.apply_config(load_config(overrides={"recognition": {"active_model": "dollar_p"}}))
     assert swap_window.recognizer is not None
-    assert created_models == ["dollar_p", "mobilenet_v3"]
+    assert created_models == ["mobilenet_v3", "dollar_p"]
 
     window.close()
     swap_window.close()
@@ -2183,6 +2181,7 @@ def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawe
 
         # Minimal header displays active mechanism badge & single-line gesture hint
         assert "M3 Space" in window.mechanism_badge_label.text()
+        assert "MobileNetV3" in window.mechanism_badge_label.text()
         assert "Space" in window.compact_hint_label.text()
 
         # Facilitator Drawer opens via button click and closes cleanly back to 1 button
@@ -2190,7 +2189,19 @@ def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawe
         qt_app.processEvents()
         assert window.is_facilitator_drawer_open is True
         assert window.m1_button.isVisible() is True
+        assert window.mobilenet_model_button.isVisible() is True
+        assert window.dollar_p_model_button.isVisible() is True
         assert window.collector_mode_button.isVisible() is True
+
+        window.dollar_p_model_button.click()
+        qt_app.processEvents()
+        assert window.config.recognition.active_model == "dollar_p"
+        assert "$P" in window.mechanism_badge_label.text()
+
+        window.mobilenet_model_button.click()
+        qt_app.processEvents()
+        assert window.config.recognition.active_model == "mobilenet_v3"
+        assert "MobileNetV3" in window.mechanism_badge_label.text()
 
         window.m2_button.click()
         qt_app.processEvents()
@@ -2232,7 +2243,10 @@ def test_main_window_corrects_widescreen_roi_aspect_and_stray_speck_for_live_dol
     """16:9 webcam squash + stray micro-speck in Demo Mode recognizes 'H' accurately via $P."""
     from airwriting.core.trajectory import CharacterSample, Stroke, TrajectoryPoint
 
-    window = MainWindow(load_config(), auto_start=False)
+    window = MainWindow(
+        load_config(overrides={"recognition": {"active_model": "dollar_p"}}),
+        auto_start=False,
+    )
     try:
         wide_frame = QImage(1280, 720, QImage.Format.Format_RGB888)
         wide_frame.fill(0)
@@ -2265,6 +2279,106 @@ def test_main_window_corrects_widescreen_roi_aspect_and_stray_speck_for_live_dol
         assert window.output_text == "H"
         assert window.xai_panel.user_sample is not None
         assert window.xai_panel.user_sample.num_strokes == 3
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_main_window_default_mobilenet_recognizes_widescreen_air_writing(
+    qt_app: QCoreApplication,
+) -> None:
+    """Default Demo Mode MobileNetV3 model recognizes widescreen 16:9 air-writing accurately."""
+    from airwriting.core.trajectory import CharacterSample, Stroke, TrajectoryPoint
+    from airwriting.recognition.mobilenet import MobileNetV3Recognizer
+
+    window = MainWindow(load_config(), auto_start=False)
+    try:
+        wide_frame = QImage(1280, 720, QImage.Format.Format_RGB888)
+        wide_frame.fill(0)
+        window._on_frame_ready(wide_frame, 60.0)
+
+        def _sample(label: str, strokes: tuple[Stroke, ...]) -> CharacterSample:
+            return CharacterSample(
+                label=label,
+                writer_id="live",
+                mechanism="M2_gesture",
+                roi_size=(1, 1),
+                strokes=strokes,
+            )
+
+        samples = [
+            _sample(
+                "H",
+                (
+                    Stroke((TrajectoryPoint(0.76, 0.22, 0.0), TrajectoryPoint(0.764, 0.223, 0.02))),
+                    Stroke((TrajectoryPoint(0.44, 0.40, 0.20), TrajectoryPoint(0.44, 0.72, 0.40))),
+                    Stroke((TrajectoryPoint(0.44, 0.56, 0.60), TrajectoryPoint(0.54, 0.56, 0.80))),
+                    Stroke((TrajectoryPoint(0.54, 0.40, 1.00), TrajectoryPoint(0.54, 0.72, 1.20))),
+                ),
+            ),
+            _sample(
+                "4",
+                (
+                    Stroke(
+                        (
+                            TrajectoryPoint(0.53, 0.25, 0.0),
+                            TrajectoryPoint(0.43, 0.55, 0.20),
+                            TrajectoryPoint(0.57, 0.55, 0.40),
+                        )
+                    ),
+                    Stroke((TrajectoryPoint(0.54, 0.25, 0.50), TrajectoryPoint(0.54, 0.75, 0.80))),
+                ),
+            ),
+            _sample(
+                "7",
+                (
+                    Stroke(
+                        (
+                            TrajectoryPoint(0.42, 0.28, 0.0),
+                            TrajectoryPoint(0.56, 0.28, 0.20),
+                            TrajectoryPoint(0.47, 0.74, 0.50),
+                        )
+                    ),
+                ),
+            ),
+            _sample(
+                "A",
+                (
+                    Stroke(
+                        (
+                            TrajectoryPoint(0.44, 0.74, 0.0),
+                            TrajectoryPoint(0.50, 0.26, 0.25),
+                            TrajectoryPoint(0.56, 0.74, 0.50),
+                        )
+                    ),
+                    Stroke((TrajectoryPoint(0.46, 0.55, 0.60), TrajectoryPoint(0.54, 0.55, 0.80))),
+                ),
+            ),
+            _sample(
+                "0",
+                (
+                    Stroke(
+                        (
+                            TrajectoryPoint(0.50, 0.28, 0.0),
+                            TrajectoryPoint(0.44, 0.50, 0.20),
+                            TrajectoryPoint(0.50, 0.72, 0.40),
+                            TrajectoryPoint(0.56, 0.50, 0.60),
+                            TrajectoryPoint(0.50, 0.28, 0.80),
+                        )
+                    ),
+                ),
+            ),
+        ]
+
+        predicted: list[str] = []
+        for s in samples:
+            preds = window._recognize_committed_sample(s)
+            assert preds
+            predicted.append(preds[0].label)
+
+        assert isinstance(window.recognizer, MobileNetV3Recognizer)
+        assert predicted == ["H", "4", "7", "A", "0"]
+        assert window.output_text == "H47A0"
     finally:
         window.close()
         qt_app.processEvents()

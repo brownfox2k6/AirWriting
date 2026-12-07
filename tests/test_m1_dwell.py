@@ -489,3 +489,19 @@ def test_suppress_ink_defers_timeout_undo_resets_wait_and_commit_timeout_config(
     assert committed.state is InteractionState.COMMITTED
     assert committed.committed_sample is not None
     assert committed.committed_sample.num_strokes == 1
+
+
+def test_m1_dwell_compensates_widescreen_aspect_ratio_for_isotropic_radius() -> None:
+    mech = M1DwellMechanism(load_config(), aspect_ratio=16.0 / 9.0)
+    assert mech.aspect_ratio == pytest.approx(16.0 / 9.0)
+    mech.update(_hover(0.50, 0.50, 0.00), timestamp_s=0.00)
+    # 0.025 in normalized x is 0.025 * (16/9) ~= 0.0444 > dwell_radius (0.03), so resets!
+    reset = mech.update(_hover(0.525, 0.50, 0.25), timestamp_s=0.25)
+    assert reset.state is InteractionState.HOVER
+    assert reset.progress == pytest.approx(0.0)
+
+    # Same displacement vertically (0.025 < 0.03) stays inside isotropic circle and charges dwell
+    mech.update(_hover(0.50, 0.50, 1.00), timestamp_s=1.00)
+    vertical = mech.update(_hover(0.50, 0.525, 1.25), timestamp_s=1.25)
+    assert vertical.state is InteractionState.DWELL_START
+    assert vertical.progress > 0.0

@@ -71,7 +71,7 @@ def test_load_default_config_exposes_interaction_filter_and_experiment_defaults(
     assert config.m2_gesture.commit_hold_s == 0.25
     assert config.m3_spacebar.commit_timeout_s == 1.0
     assert config.m3_spacebar.use_timeout_commit is False
-    assert config.recognition.active_model == "dollar_p"
+    assert config.recognition.active_model == "mobilenet_v3"
     assert config.recognition.confidence_threshold == 0.7
     assert config.recognition.top_k == 3
     assert config.experiment.max_attempts_per_char == 3
@@ -84,7 +84,7 @@ def test_load_config_applies_nested_overrides_without_clobbering_other_fields() 
         overrides={
             "one_euro": {"enabled": False},
             "m1_dwell": {"dwell_start_s": 0.35},
-            "recognition": {"active_model": "mobilenet_v3"},
+            "recognition": {"active_model": "dollar_p"},
         }
     )
 
@@ -92,7 +92,7 @@ def test_load_config_applies_nested_overrides_without_clobbering_other_fields() 
     assert config.m1_dwell.dwell_start_s == 0.35
     assert config.m1_dwell.dwell_end_s == 0.45
     assert config.m1_dwell.commit_timeout_s == 1.1
-    assert config.recognition.active_model == "mobilenet_v3"
+    assert config.recognition.active_model == "dollar_p"
     assert config.recognition.confidence_threshold == 0.7
     assert len(config.characters.all_labels) == 36
     assert len(config.experiment.evaluation_characters) == 16

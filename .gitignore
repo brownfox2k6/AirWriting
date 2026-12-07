@@ -225,7 +225,9 @@ __marimo__/
 # macOS
 **/.DS_Store
 
-# Generated outputs, raw recordings, and trained model checkpoints (keep data/samples/ tracked)
+# Generated outputs, raw recordings, and trained model checkpoints (keep data/samples/ & default MobileNetV3 tracked)
 outputs/
 data/raw/
 models/*.pt
+!models/mobilenet_v3_small.pt
+models/*.metrics.json

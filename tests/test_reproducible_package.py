@@ -98,7 +98,7 @@ def test_locked_default_config_catalog_and_dollar_p_recognizer() -> None:
         1.0,
         False,
     )
-    assert config.recognition.active_model == "dollar_p"
+    assert config.recognition.active_model == "mobilenet_v3"
     assert config.recognition.confidence_threshold == 0.7
     assert config.recognition.top_k == 3
 
