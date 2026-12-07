@@ -11,6 +11,7 @@ from airwriting.recognition.dollar_p import (
     DollarPRecognizer,
     greedy_cloud_match,
     normalize_cloud,
+    preprocess_sample_for_recognition,
     resample_cloud,
 )
 from airwriting.recognition.factory import DEFAULT_MOBILENET_CHECKPOINT, create_recognizer
@@ -25,6 +26,7 @@ from airwriting.recognition.renderer import (
 )
 from airwriting.recognition.starter_templates import (
     get_reference_template,
+    load_recognition_templates,
     load_starter_templates,
 )
 
@@ -45,8 +47,10 @@ __all__ = [
     "get_reference_template",
     "greedy_cloud_match",
     "load_benchmark_report",
+    "load_recognition_templates",
     "load_starter_templates",
     "normalize_cloud",
+    "preprocess_sample_for_recognition",
     "render_trajectory_image",
     "resample_cloud",
     "save_preview_grid",

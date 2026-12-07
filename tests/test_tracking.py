@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -292,3 +293,35 @@ def test_mediapipe_hand_detector_enforces_monotonic_timestamps_and_maps_results(
 
     detector.close()
     assert fake_lm.closed is True
+
+
+def test_mediapipe_hand_detector_downscales_widescreen_frames_to_640px_for_speed() -> None:
+    class InspectingLandmarker:
+        def __init__(self) -> None:
+            self.image_shapes: list[tuple[int, int]] = []
+
+        def detect_for_video(self, mp_image: Any, timestamp_ms: int) -> SimpleNamespace:
+            del timestamp_ms
+            w = int(mp_image.width)
+            h = int(mp_image.height)
+            self.image_shapes.append((w, h))
+            landmarks = [
+                SimpleNamespace(x=0.4 if idx == INDEX_FINGER_TIP else 0.5, y=0.6, z=0.0)
+                for idx in range(21)
+            ]
+            return SimpleNamespace(
+                handedness=[[SimpleNamespace(category_name="Left", score=0.95)]],
+                hand_landmarks=[landmarks],
+            )
+
+        def close(self) -> None:
+            pass
+
+    lm = InspectingLandmarker()
+    detector = MediaPipeHandDetector(mirrored=True, landmarker=lm)
+    hd_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    hands = detector.detect(hd_frame, timestamp_ms=50)
+
+    assert lm.image_shapes == [(640, 360)]
+    assert len(hands) == 1
+    assert hands[0].index_tip == pytest.approx((0.4, 0.6))

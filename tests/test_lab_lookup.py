@@ -358,3 +358,46 @@ def test_lab_dwell_post_trigger_suppress_ink_and_stale_trigger_cleanup() -> None
     ctrl.set_new_lookup_only()
     ctrl.update((x2, y2), timestamp_s=4.00)
     assert ctrl.update((x2, y2), timestamp_s=4.50).triggered_new_lookup is True
+
+
+def test_lab_lookup_panel_touchless_only_renders_4_char_slots_and_zero_buttons(
+    qt_app: object,
+) -> None:
+    """Touchless LabLookupPanel shows 4-char code slots and hides all QPushButtons."""
+    from PyQt6.QtWidgets import QPushButton
+
+    from airwriting.ui.lab_lookup import LabLookupPanel
+
+    catalog = LabCatalog.from_json()
+    panel = LabLookupPanel(catalog, touchless_only=True)
+    panel.show()
+
+    def visible_buttons() -> list[QPushButton]:
+        return [btn for btn in panel.findChildren(QPushButton) if not btn.isHidden()]
+
+    assert [lbl.text() for lbl in panel.code_slot_labels] == ["_", "_", "_", "_"]
+    assert visible_buttons() == []
+
+    # Prefix 'A3' populates first two slots and keeps buttons hidden (dwell lives on camera)
+    panel.set_query("a3")
+    assert [lbl.text() for lbl in panel.code_slot_labels] == ["A", "3", "_", "_"]
+    assert len(panel.suggestions) >= 1
+    assert visible_buttons() == []
+
+    # Matched 4-char code populates all 4 slots and displays result card without buttons
+    matched = panel.set_query("A3K8")
+    assert matched is not None
+    assert [lbl.text() for lbl in panel.code_slot_labels] == ["A", "3", "K", "8"]
+    assert not panel.result_card.isHidden()
+    assert visible_buttons() == []
+
+    # Unknown 4-char code shows not-found banner cleanly with zero buttons
+    assert panel.set_query("ZZZZ") is None
+    assert [lbl.text() for lbl in panel.code_slot_labels] == ["Z", "Z", "Z", "Z"]
+    assert not panel.not_found_label.isHidden()
+    assert visible_buttons() == []
+
+    panel.reset()
+    assert [lbl.text() for lbl in panel.code_slot_labels] == ["_", "_", "_", "_"]
+    assert visible_buttons() == []
+    panel.close()

@@ -9,7 +9,7 @@ from airwriting.config import AppConfig
 from airwriting.core.trajectory import CharacterSample
 from airwriting.recognition.base import Recognizer
 from airwriting.recognition.dollar_p import DollarPRecognizer
-from airwriting.recognition.starter_templates import load_starter_templates
+from airwriting.recognition.starter_templates import load_recognition_templates
 
 DEFAULT_MOBILENET_CHECKPOINT = Path("models") / "mobilenet_v3_small.pt"
 
@@ -24,9 +24,14 @@ def create_recognizer(
     model_name = config.recognition.active_model
     if model_name == "dollar_p":
         resolved_templates = (
-            load_starter_templates(config) if templates is None else list(templates)
+            load_recognition_templates(config) if templates is None else list(templates)
         )
-        return DollarPRecognizer(resolved_templates)
+        return DollarPRecognizer(
+            resolved_templates,
+            aspect_weight=0.35,
+            calibrated_confidence=True,
+            filter_micro_strokes=True,
+        )
 
     if model_name == "mobilenet_v3":
         resolved_path = (

@@ -11,6 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
+import cv2
 import mediapipe as mp
 import numpy as np
 from mediapipe.tasks.python import BaseOptions
@@ -277,14 +278,22 @@ class MediaPipeHandDetector:
         min_detection_confidence: float = 0.5,
         min_presence_confidence: float = 0.5,
         min_tracking_confidence: float = 0.5,
+        max_detect_width: int | None = 640,
         landmarker: Any | None = None,
     ) -> None:
+        if max_detect_width is not None and (
+            isinstance(max_detect_width, bool)
+            or not isinstance(max_detect_width, int)
+            or max_detect_width <= 0
+        ):
+            raise ValueError(f"max_detect_width must be positive or None, got {max_detect_width!r}")
         self._mirrored = mirrored
         self._model_path = model_path
         self._auto_download = auto_download
         self._min_detection_confidence = min_detection_confidence
         self._min_presence_confidence = min_presence_confidence
         self._min_tracking_confidence = min_tracking_confidence
+        self._max_detect_width = max_detect_width
         self._landmarker: Any | None = landmarker
         self._last_timestamp_ms: int | None = None
 
@@ -311,7 +320,23 @@ class MediaPipeHandDetector:
             ts = self._last_timestamp_ms + 1
         self._last_timestamp_ms = ts
 
-        contiguous = np.ascontiguousarray(rgb_frame, dtype=np.uint8)
+        detect_frame = rgb_frame
+        height, width = rgb_frame.shape[:2]
+        if self._max_detect_width is not None and width > self._max_detect_width:
+            target_h = max(1, round(height * (self._max_detect_width / width)))
+            detect_frame = np.asarray(
+                cv2.resize(
+                    rgb_frame,
+                    (self._max_detect_width, target_h),
+                    interpolation=cv2.INTER_LINEAR,
+                ),
+                dtype=np.uint8,
+            )
+        contiguous = (
+            detect_frame
+            if (detect_frame.flags.c_contiguous and detect_frame.dtype == np.uint8)
+            else np.ascontiguousarray(detect_frame, dtype=np.uint8)
+        )
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=contiguous)
         result = landmarker.detect_for_video(mp_image, ts)
 

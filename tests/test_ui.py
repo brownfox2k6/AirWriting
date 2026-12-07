@@ -1139,26 +1139,27 @@ def test_main_window_output_text_buffer_append_backspace_clear_and_clipboard_cop
     window.append_character("9")
     window.append_character("X")
     assert window.output_text == "A9X"
-    assert window.output_text_display.text() == "A9X"
+    assert [lbl.text() for lbl in window.lab_lookup_panel.code_slot_labels] == ["A", "9", "X", "_"]
 
-    window.backspace_button.click()
+    assert window.backspace_character() is True
     assert window.output_text == "A9"
-    assert window.output_text_display.text() == "A9"
+    assert [lbl.text() for lbl in window.lab_lookup_panel.code_slot_labels] == ["A", "9", "_", "_"]
 
-    window.copy_button.click()
+    copied = window.copy_text_to_clipboard()
     clipboard = QApplication.clipboard()
     assert clipboard is not None
+    assert copied == "A9"
     assert clipboard.text() == "A9"
     assert "Đã sao chép!" in window.feedback_message
     assert "Đã sao chép!" in window.camera_view.feedback_banner
 
-    window.clear_text_button.click()
+    window.clear_output_text()
     assert window.output_text == ""
-    assert window.output_text_display.text() == ""
+    assert [lbl.text() for lbl in window.lab_lookup_panel.code_slot_labels] == ["_", "_", "_", "_"]
     assert observed_texts == ["A", "A9", "A9X", "A9", ""]
 
     # Copying an empty buffer reports empty feedback without overwriting clipboard
-    window.copy_button.click()
+    assert window.copy_text_to_clipboard() == ""
     assert clipboard.text() == "A9"
     assert "trống" in window.feedback_message.lower()
 
@@ -1166,11 +1167,9 @@ def test_main_window_output_text_buffer_append_backspace_clear_and_clipboard_cop
     qt_app.processEvents()
 
 
-def test_main_window_touchless_dwell_buttons_undo_clear_copy_and_suppress_ink(
+def test_main_window_touchless_dwell_buttons_undo_backspace_clear_all_and_suppress_ink(
     qt_app: QCoreApplication,
 ) -> None:
-    from PyQt6.QtWidgets import QApplication
-
     from airwriting.core.tracking import TrackingResult
     from airwriting.interaction.m1_dwell import M1DwellMechanism
     from airwriting.interaction.state_machine import InteractionSnapshot
@@ -1230,7 +1229,9 @@ def test_main_window_touchless_dwell_buttons_undo_clear_copy_and_suppress_ink(
         dwell_button_controller=controller,
         auto_start=False,
     )
-    window.append_character("LAB42")
+    actions: list[str] = []
+    window.dwell_action_triggered.connect(actions.append)
+    window.append_character("A3K8")
 
     # Draw 2 strokes in the lower writing region (y >= 0.40)
     window.process_tracking_result(_track(0.20, 0.40, 0.00))
@@ -1259,42 +1260,59 @@ def test_main_window_touchless_dwell_buttons_undo_clear_copy_and_suppress_ink(
     assert len(snap.completed_strokes) == 1
     assert snap.active_stroke == ()
 
-    # Dwell on Clear button (0.5s) -> clears remaining stroke #1 without drawing ink
-    cx, cy = _btn_center(1)
-    window.process_tracking_result(_track(cx, cy, 2.00))
-    snap = window.process_tracking_result(_track(cx, cy, 2.50))
+    # Dwell on context-smart Backspace while stroke #1 is on canvas -> clears stroke, keeps "A3K8"
+    bx, by = _btn_center(1)
+    window.process_tracking_result(_track(bx, by, 2.00))
+    snap = window.process_tracking_result(_track(bx, by, 2.50))
     assert snap is not None
     assert snap.completed_strokes == ()
     assert snap.active_stroke == ()
+    assert window.output_text == "A3K8"
 
-    # Dwell on Copy button (0.5s) -> copies output_text to clipboard with visual confirmation
-    kx, ky = _btn_center(2)
-    actions: list[str] = []
-    window.dwell_action_triggered.connect(actions.append)
-    window.process_tracking_result(_track(kx, ky, 2.80))
-    window.process_tracking_result(_track(kx, ky, 3.30))
+    # Exit top strip, then dwell on Backspace again when canvas is empty -> deletes '8' ("A3K")
+    window.process_tracking_result(_track(0.50, 0.50, 2.70))
+    window.process_tracking_result(_track(bx, by, 2.80))
+    window.process_tracking_result(_track(bx, by, 3.30))
+    assert window.output_text == "A3K"
+    assert [lbl.text() for lbl in window.lab_lookup_panel.code_slot_labels] == ["A", "3", "K", "_"]
 
-    clipboard = QApplication.clipboard()
-    assert clipboard is not None
-    assert clipboard.text() == "LAB42"
-    assert actions == [DwellButtonId.COPY]
-    assert "Đã sao chép!" in window.feedback_message
-
-    # Mouse/toolbar button fallback also undoes and clears strokes cleanly
+    # Draw a new stroke, then dwell on Clear All ('Xóa mã') -> wipes both strokes AND text
     window.process_tracking_result(_track(0.20, 0.50, 3.50))
     window.process_tracking_result(_track(0.20, 0.50, 3.70))
     window.process_tracking_result(_track(0.50, 0.50, 3.80))
     snap = window.process_tracking_result(_track(0.50, 0.50, 4.00))
     assert snap is not None and len(snap.completed_strokes) == 1
 
-    window.undo_stroke_button.click()
+    kx, ky = _btn_center(2)
+    window.process_tracking_result(_track(kx, ky, 4.20))
+    snap = window.process_tracking_result(_track(kx, ky, 4.70))
+    assert snap is not None
+    assert snap.completed_strokes == ()
+    assert snap.active_stroke == ()
+    assert window.output_text == ""
+    assert window.lab_lookup_panel.current_query == ""
+    assert actions == [
+        DwellButtonId.UNDO,
+        DwellButtonId.BACKSPACE,
+        DwellButtonId.BACKSPACE,
+        DwellButtonId.CLEAR_ALL,
+    ]
+
+    # Hidden keyboard / method fallback also undoes and clears strokes cleanly
+    window.process_tracking_result(_track(0.20, 0.50, 5.00))
+    window.process_tracking_result(_track(0.20, 0.50, 5.20))
+    window.process_tracking_result(_track(0.50, 0.50, 5.30))
+    snap = window.process_tracking_result(_track(0.50, 0.50, 5.50))
+    assert snap is not None and len(snap.completed_strokes) == 1
+
+    assert window.undo_last_stroke() is True
     assert window.interaction_snapshot is not None
     assert window.interaction_snapshot.completed_strokes == ()
 
-    window.process_tracking_result(_track(0.20, 0.60, 4.20))
-    window.process_tracking_result(_track(0.20, 0.60, 4.40))
-    window.process_tracking_result(_track(0.50, 0.60, 4.50))
-    window.clear_canvas_button.click()
+    window.process_tracking_result(_track(0.20, 0.60, 5.70))
+    window.process_tracking_result(_track(0.20, 0.60, 5.90))
+    window.process_tracking_result(_track(0.50, 0.60, 6.00))
+    window.clear_canvas()
     assert window.interaction_snapshot is not None
     assert window.interaction_snapshot.completed_strokes == ()
     assert window.interaction_snapshot.active_stroke == ()
@@ -1393,77 +1411,84 @@ def test_main_window_threshold_panel_updates_live_saves_and_resets(
     window.show()
     qt_app.processEvents()
 
-    assert window._tracker is not None
+    try:
+        assert window._tracker is not None
 
-    # Collapsible toggle starts hidden, expands and collapses cleanly
-    assert window.settings_toggle_button.isChecked() is False
-    assert window.threshold_panel.isVisible() is False
-    window.settings_toggle_button.click()
-    qt_app.processEvents()
-    assert window.threshold_panel.isVisible() is True
+        # Facilitator drawer & threshold panel start hidden, then expand and collapse cleanly
+        assert window.is_facilitator_drawer_open is False
+        window.facilitator_drawer_button.click()
+        qt_app.processEvents()
+        assert window.is_facilitator_drawer_open is True
 
-    # Tune thresholds live while M1 is active -> updates config, mechanism, and One Euro filter
-    window.select_mechanism(DemoMechanismId.M1)
-    tuned_events = []
-    window.config_changed.connect(tuned_events.append)
+        assert window.settings_toggle_button.isChecked() is False
+        assert window.threshold_panel.isVisible() is False
+        window.settings_toggle_button.click()
+        qt_app.processEvents()
+        assert window.threshold_panel.isVisible() is True
 
-    panel = window.threshold_panel
-    panel.dwell_start_spin.setValue(0.30)
-    panel.m1_timeout_spin.setValue(0.80)
-    panel.m2_debounce_spin.setValue(0.18)
-    panel.one_euro_enabled_check.setChecked(False)
-    panel.one_euro_min_cutoff_spin.setValue(2.00)
-    panel.one_euro_beta_spin.setValue(0.25)
+        # Tune thresholds live while M1 is active -> updates config, mechanism, and One Euro
+        window.select_mechanism(DemoMechanismId.M1)
+        tuned_events = []
+        window.config_changed.connect(tuned_events.append)
 
-    assert len(tuned_events) == 6
-    assert abs(window.config.m1_dwell.dwell_start_s - 0.30) < 1e-9
-    assert abs(window.config.m1_dwell.commit_timeout_s - 0.80) < 1e-9
-    assert abs(window.config.m2_gesture.debounce_s - 0.18) < 1e-9
-    assert window.config.one_euro.enabled is False
-    assert abs(window.config.one_euro.min_cutoff - 2.00) < 1e-9
-    assert abs(window.config.one_euro.beta - 0.25) < 1e-9
+        panel = window.threshold_panel
+        panel.dwell_start_spin.setValue(0.30)
+        panel.m1_timeout_spin.setValue(0.80)
+        panel.m2_debounce_spin.setValue(0.18)
+        panel.one_euro_enabled_check.setChecked(False)
+        panel.one_euro_min_cutoff_spin.setValue(2.00)
+        panel.one_euro_beta_spin.setValue(0.25)
 
-    assert isinstance(window.interaction_mechanism, M1DwellMechanism)
-    assert abs(window.interaction_mechanism.dwell_config.dwell_start_s - 0.30) < 1e-9
-    assert abs(window.interaction_mechanism.dwell_config.commit_timeout_s - 0.80) < 1e-9
+        assert len(tuned_events) == 6
+        assert abs(window.config.m1_dwell.dwell_start_s - 0.30) < 1e-9
+        assert abs(window.config.m1_dwell.commit_timeout_s - 0.80) < 1e-9
+        assert abs(window.config.m2_gesture.debounce_s - 0.18) < 1e-9
+        assert window.config.one_euro.enabled is False
+        assert abs(window.config.one_euro.min_cutoff - 2.00) < 1e-9
+        assert abs(window.config.one_euro.beta - 0.25) < 1e-9
 
-    # Switch button -> M2 inherits the live tuned debounce config (0.18s)
-    window.select_mechanism(DemoMechanismId.M2)
-    assert abs(window._pose_debouncer.debounce_s - 0.18) < 1e-9
-    assert window._tracker._filter.config.enabled is False
+        assert isinstance(window.interaction_mechanism, M1DwellMechanism)
+        assert abs(window.interaction_mechanism.dwell_config.dwell_start_s - 0.30) < 1e-9
+        assert abs(window.interaction_mechanism.dwell_config.commit_timeout_s - 0.80) < 1e-9
 
-    # Save button persists tuned config to isolated save_target cleanly
-    panel.save_button.click()
-    assert save_target.is_file()
-    reloaded = load_config(path=save_target)
-    assert reloaded == window.config
+        # Switch button -> M2 inherits the live tuned debounce config (0.18s)
+        window.select_mechanism(DemoMechanismId.M2)
+        assert abs(window._pose_debouncer.debounce_s - 0.18) < 1e-9
+        assert window._tracker._filter.config.enabled is False
 
-    # Reset button restores defaults across config, active mechanism, tracker, & spinboxes
-    defaults = load_config()
-    panel.reset_button.click()
-    assert window.config == defaults
-    assert abs(panel.dwell_start_spin.value() - defaults.m1_dwell.dwell_start_s) < 1e-9
-    assert abs(panel.m2_debounce_spin.value() - defaults.m2_gesture.debounce_s) < 1e-9
-    assert panel.one_euro_enabled_check.isChecked() is defaults.one_euro.enabled
-    assert window._tracker._filter.config == defaults.one_euro
+        # Save button persists tuned config to isolated save_target cleanly
+        panel.save_button.click()
+        assert save_target.is_file()
+        reloaded = load_config(path=save_target)
+        assert reloaded == window.config
 
-    # Verify M1 guide updates live with tuned numbers and spinbox Enter does not hijack M3
-    window.select_mechanism(DemoMechanismId.M1)
-    panel.dwell_start_spin.setValue(0.32)
-    assert "0.32s" in window.instruction_body_label.text()
+        # Reset button restores defaults across config, active mechanism, tracker, & spinboxes
+        defaults = load_config()
+        panel.reset_button.click()
+        assert window.config == defaults
+        assert abs(panel.dwell_start_spin.value() - defaults.m1_dwell.dwell_start_s) < 1e-9
+        assert abs(panel.m2_debounce_spin.value() - defaults.m2_gesture.debounce_s) < 1e-9
+        assert panel.one_euro_enabled_check.isChecked() is defaults.one_euro.enabled
+        assert window._tracker._filter.config == defaults.one_euro
 
-    window.select_mechanism(DemoMechanismId.M3)
-    window._on_tracking_ready(_tracking_result(5.0, (0.3, 0.4)))
-    spin_edit = panel.dwell_start_spin.lineEdit()
-    assert spin_edit is not None
-    spin_edit.setFocus()
-    qt_app.processEvents()
-    QTest.keyPress(spin_edit, Qt.Key.Key_Return)
-    assert window._interaction_mechanism is not None
-    assert window.interaction_snapshot is not None
+        # Verify M1 guide updates live with tuned numbers and spinbox Enter does not hijack M3
+        window.select_mechanism(DemoMechanismId.M1)
+        panel.dwell_start_spin.setValue(0.32)
+        assert "0.32s" in window.instruction_body_label.text()
+        assert "0.32s" in window.compact_hint_label.text()
 
-    window.close()
-    qt_app.processEvents()
+        window.select_mechanism(DemoMechanismId.M3)
+        window._on_tracking_ready(_tracking_result(5.0, (0.3, 0.4)))
+        spin_edit = panel.dwell_start_spin.lineEdit()
+        assert spin_edit is not None
+        spin_edit.setFocus()
+        qt_app.processEvents()
+        QTest.keyPress(spin_edit, Qt.Key.Key_Return)
+        assert window._interaction_mechanism is not None
+        assert window.interaction_snapshot is not None
+    finally:
+        window.close()
+        qt_app.processEvents()
 
 
 def test_data_collector_widget_preview_save_retry_and_stage_break(
@@ -1706,22 +1731,24 @@ def test_main_window_live_recognition_top3_replacement_dwell_and_model_swap(
     # Commit #1: confidence = 92% -> auto-appends "A", no low-confidence warning
     _commit_one_stroke(0.0)
     assert window.output_text == "A"
-    assert window.prediction_panel.is_low_confidence is False
-    assert window.prediction_panel.is_warning_visible is False
+    assert window.is_low_confidence is False
+    assert window.low_confidence_banner.isHidden() is True
     assert len(emitted_preds) == 1
 
-    # Commit #2: confidence = 58% -> appends "0", shows warning, Top-2 click replaces "0" -> "O"
+    # Commit #2: confidence = 58% -> appends "0", shows banner, Top-2 replaces "0" -> "O"
     _commit_one_stroke(1.0)
     assert window.output_text == "A0"
-    assert window.prediction_panel.is_low_confidence is True
-    assert window.prediction_panel.is_warning_visible is True
+    assert window.is_low_confidence is True
+    assert window.low_confidence_banner.isHidden() is False
 
-    window.prediction_panel.candidate_buttons[1].click()
+    assert window.select_prediction_rank(1) is True
     assert window.output_text == "AO"
+    assert window.selected_prediction_index == 1
 
     # Key '3' replaces ONLY the last character -> "AQ"
     QTest.keyPress(window, Qt.Key.Key_3)
     assert window.output_text == "AQ"
+    assert window.selected_prediction_index == 2
 
     # Touchless Dwell (~0.5s) on Top-2 card in bottom ROI strip replaces "AQ" -> "AO"
     # while suppress_ink=True blocks stray ink even when Space is held down
@@ -1743,8 +1770,9 @@ def test_main_window_live_recognition_top3_replacement_dwell_and_model_swap(
     window.clear_canvas()
 
     # After Backspace, Top-3 replacement is invalidated (cannot alter earlier "A")
-    window.backspace_button.click()
+    assert window.backspace_character() is True
     assert window.output_text == "A"
+    assert window.low_confidence_banner.isHidden() is True
     assert window.select_prediction_rank(1) is False
     assert window.output_text == "A"
 
@@ -1820,7 +1848,7 @@ def test_main_window_xai_panel_updates_on_commit_and_top3_selection(
         assert window.xai_panel.reference_template.label == "0"
 
         # Selecting Top-2 ("O") updates background reference while keeping committed_user_sample
-        window.prediction_panel.candidate_buttons[1].click()
+        assert window.select_prediction_rank(1) is True
         assert window.xai_panel.user_sample == committed_user_sample
         assert window.xai_panel.reference_label == "O"
         assert window.xai_panel.reference_template is not None
@@ -2065,7 +2093,7 @@ def test_main_window_lab_lookup_autocomplete_dwell_result_and_mode_isolation(
         assert window.lab_lookup_panel.is_not_found is True
         assert "Không tìm thấy mã trong danh mục" in window.lab_lookup_panel.not_found_label.text()
 
-        window.prediction_panel.candidate_buttons[1].click()
+        assert window.select_prediction_rank(1) is True
         assert window.output_text == "A3K8"
         assert window.lab_lookup_panel.is_not_found is False
         assert window.lab_lookup_panel.matched_record is not None
@@ -2118,6 +2146,125 @@ def test_main_window_lab_lookup_autocomplete_dwell_result_and_mode_isolation(
         qt_app.processEvents()
         assert window.lab_dwell_controller.is_active is True
         assert len(found_records) == found_before_return
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawer(
+    qt_app: QCoreApplication,
+) -> None:
+    from PyQt6.QtWidgets import QPushButton
+
+    from airwriting.ui.main_window import AppMode
+    from airwriting.ui.threshold_panel import DemoMechanismId
+
+    window = MainWindow(load_config(), auto_start=False)
+    window.show()
+    qt_app.processEvents()
+
+    try:
+        assert window.is_facilitator_drawer_open is False
+
+        # Exactly 1 visible QPushButton in default Touchless Demo Mode
+        visible_buttons = [btn for btn in window.findChildren(QPushButton) if btn.isVisible()]
+        assert visible_buttons == [window.facilitator_drawer_button]
+
+        # Camera viewport occupies >= 70% of window width at default 1120x740
+        assert window.camera_view.width() / max(1, window.width()) >= 0.70
+
+        # Read-only LabLookupPanel & XAIExplainPanel sit cleanly in sidebar with zero buttons
+        assert window.lab_lookup_panel.touchless_only is True
+        assert window.lab_lookup_panel.isVisible() is True
+        assert window.xai_panel.isVisible() is True
+        assert [
+            btn for btn in window.lab_lookup_panel.findChildren(QPushButton) if btn.isVisible()
+        ] == []
+
+        # Minimal header displays active mechanism badge & single-line gesture hint
+        assert "M3 Space" in window.mechanism_badge_label.text()
+        assert "Space" in window.compact_hint_label.text()
+
+        # Facilitator Drawer opens via button click and closes cleanly back to 1 button
+        window.facilitator_drawer_button.click()
+        qt_app.processEvents()
+        assert window.is_facilitator_drawer_open is True
+        assert window.m1_button.isVisible() is True
+        assert window.collector_mode_button.isVisible() is True
+
+        window.m2_button.click()
+        qt_app.processEvents()
+        assert "M2 Cử chỉ" in window.mechanism_badge_label.text()
+        assert "5 ngón" in window.compact_hint_label.text()
+
+        window.facilitator_drawer_button.click()
+        qt_app.processEvents()
+        assert window.is_facilitator_drawer_open is False
+        assert [btn for btn in window.findChildren(QPushButton) if btn.isVisible()] == [
+            window.facilitator_drawer_button
+        ]
+
+        # Switching to DATA_COLLECTOR expands drawer & hides Demo top dwell buttons;
+        # returning to DEMO collapses drawer and restores top dwell buttons cleanly
+        window.set_app_mode(AppMode.DATA_COLLECTOR)
+        qt_app.processEvents()
+        assert window.is_facilitator_drawer_open is True
+        assert window.camera_view.dwell_button_state is None
+        window.set_app_mode(AppMode.DEMO)
+        qt_app.processEvents()
+        assert window.is_facilitator_drawer_open is False
+        assert window.camera_view.dwell_button_state is not None
+        assert window.active_mechanism_id is DemoMechanismId.M2
+
+        # Facilitator drawer stylesheet must use Qt palette roles so Dark/Light OS themes work
+        drawer_css = window._facilitator_drawer.styleSheet().lower()
+        assert "palette(" in drawer_css
+        assert "#f1f5f9" not in drawer_css
+        assert "#0f172a" not in drawer_css
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_main_window_corrects_widescreen_roi_aspect_and_stray_speck_for_live_dollar_p(
+    qt_app: QCoreApplication,
+) -> None:
+    """16:9 webcam squash + stray micro-speck in Demo Mode recognizes 'H' accurately via $P."""
+    from airwriting.core.trajectory import CharacterSample, Stroke, TrajectoryPoint
+
+    window = MainWindow(load_config(), auto_start=False)
+    try:
+        wide_frame = QImage(1280, 720, QImage.Format.Format_RGB888)
+        wide_frame.fill(0)
+        window._on_frame_ready(wide_frame, 30.0)
+
+        # Narrow 16:9 ROI H (dx=0.10, dy=0.32 -> physical ~0.18 x 0.32) + stray corner micro-dot
+        raw_h = CharacterSample(
+            label="0",
+            writer_id="live",
+            mechanism="M2_gesture",
+            roi_size=(1, 1),
+            strokes=(
+                Stroke(
+                    points=(TrajectoryPoint(0.76, 0.22, 0.0), TrajectoryPoint(0.764, 0.223, 0.02))
+                ),
+                Stroke(
+                    points=(TrajectoryPoint(0.44, 0.40, 0.20), TrajectoryPoint(0.44, 0.72, 0.40))
+                ),
+                Stroke(
+                    points=(TrajectoryPoint(0.44, 0.56, 0.60), TrajectoryPoint(0.54, 0.56, 0.80))
+                ),
+                Stroke(
+                    points=(TrajectoryPoint(0.54, 0.40, 1.00), TrajectoryPoint(0.54, 0.72, 1.20))
+                ),
+            ),
+        )
+        preds = window._recognize_committed_sample(raw_h)
+        assert preds
+        assert preds[0].label == "H"
+        assert window.output_text == "H"
+        assert window.xai_panel.user_sample is not None
+        assert window.xai_panel.user_sample.num_strokes == 3
     finally:
         window.close()
         qt_app.processEvents()

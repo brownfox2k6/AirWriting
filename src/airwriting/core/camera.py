@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol, cast
 
 import cv2
 import numpy as np
@@ -17,6 +18,11 @@ from PyQt6.QtGui import QImage
 
 if TYPE_CHECKING:
     from airwriting.core.tracking import HandTracker
+
+DEFAULT_TARGET_FPS: Final[float] = 60.0
+DEFAULT_FRAME_WIDTH: Final[int] = 1280
+DEFAULT_FRAME_HEIGHT: Final[int] = 720
+DEFAULT_BUFFER_SIZE: Final[int] = 1
 
 
 class Handedness(StrEnum):
@@ -74,20 +80,30 @@ class FrameSource(Protocol):
 def mirror_frame(frame: NDArray[np.uint8]) -> NDArray[np.uint8]:
     """Return a horizontally mirrored copy of a BGR/RGB image frame."""
     flipped = cv2.flip(frame, 1)
+    if flipped.flags.c_contiguous and flipped.dtype == np.uint8:
+        return cast(NDArray[np.uint8], flipped)
     return np.ascontiguousarray(flipped, dtype=np.uint8)
 
 
 def bgr_to_rgb(frame: NDArray[np.uint8]) -> NDArray[np.uint8]:
     """Convert an OpenCV BGR frame to a contiguous RGB uint8 array."""
-    return np.ascontiguousarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB), dtype=np.uint8)
+    converted = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    if converted.flags.c_contiguous and converted.dtype == np.uint8:
+        return cast(NDArray[np.uint8], converted)
+    return np.ascontiguousarray(converted, dtype=np.uint8)
 
 
 def rgb_to_qimage(rgb: NDArray[np.uint8]) -> QImage:
     """Convert a contiguous RGB uint8 frame to an owned RGB888 QImage safe across threads."""
-    height, width, channels = rgb.shape
+    contiguous = (
+        rgb
+        if (rgb.flags.c_contiguous and rgb.dtype == np.uint8)
+        else np.ascontiguousarray(rgb, dtype=np.uint8)
+    )
+    height, width, channels = contiguous.shape
     bytes_per_line = int(channels * width)
     image = QImage(
-        rgb.tobytes(),
+        cast(Any, memoryview(contiguous)),
         int(width),
         int(height),
         bytes_per_line,
@@ -108,9 +124,32 @@ class OpenCVFrameSource:
         self,
         camera_index: int = 0,
         *,
+        target_fps: float = DEFAULT_TARGET_FPS,
+        frame_width: int | None = DEFAULT_FRAME_WIDTH,
+        frame_height: int | None = DEFAULT_FRAME_HEIGHT,
+        buffer_size: int = DEFAULT_BUFFER_SIZE,
         capture_factory: Callable[[int], Any] = cv2.VideoCapture,
     ) -> None:
+        if (
+            isinstance(target_fps, bool)
+            or not isinstance(target_fps, (int, float))
+            or not math.isfinite(target_fps)
+            or float(target_fps) <= 0.0
+        ):
+            raise ValueError(f"target_fps must be finite and > 0.0, got {target_fps!r}")
+        if isinstance(buffer_size, bool) or not isinstance(buffer_size, int) or buffer_size < 1:
+            raise ValueError(f"buffer_size must be an integer >= 1, got {buffer_size!r}")
+        for dim_name, dim_val in (("frame_width", frame_width), ("frame_height", frame_height)):
+            if dim_val is not None and (
+                isinstance(dim_val, bool) or not isinstance(dim_val, int) or dim_val <= 0
+            ):
+                raise ValueError(f"{dim_name} must be positive or None, got {dim_val!r}")
+
         self._camera_index = camera_index
+        self._target_fps = float(target_fps)
+        self._frame_width = frame_width
+        self._frame_height = frame_height
+        self._buffer_size = buffer_size
         self._capture_factory = capture_factory
         self._capture: Any | None = None
 
@@ -118,12 +157,23 @@ class OpenCVFrameSource:
     def camera_index(self) -> int:
         return self._camera_index
 
+    @property
+    def target_fps(self) -> float:
+        return self._target_fps
+
     def open(self) -> bool:
         self.release()
         capture = self._capture_factory(self._camera_index)
         if not capture.isOpened():
             capture.release()
             return False
+        if hasattr(capture, "set"):
+            capture.set(cv2.CAP_PROP_BUFFERSIZE, float(self._buffer_size))
+            if self._frame_width is not None:
+                capture.set(cv2.CAP_PROP_FRAME_WIDTH, float(self._frame_width))
+            if self._frame_height is not None:
+                capture.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self._frame_height))
+            capture.set(cv2.CAP_PROP_FPS, float(self._target_fps))
         self._capture = capture
         return True
 

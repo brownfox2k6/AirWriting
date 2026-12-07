@@ -299,15 +299,15 @@ class XAIExplainPanel(QWidget):
         layout.addWidget(self._canvas, alignment=Qt.AlignmentFlag.AlignHCenter)
 
         legend_row = QHBoxLayout()
-        legend_row.setSpacing(8)
+        legend_row.setSpacing(5)
         for idx, (r, g, b) in enumerate(STROKE_COLOR_PALETTE, start=1):
             label_suffix = "+" if idx == len(STROKE_COLOR_PALETTE) else ""
             chip = QLabel(f"● Nét {idx}{label_suffix}", parent=group)
-            chip.setStyleSheet(f"color: rgb({r}, {g}, {b}); font-size: 11px; font-weight: bold;")
+            chip.setStyleSheet(f"color: rgb({r}, {g}, {b}); font-size: 10px; font-weight: bold;")
             legend_row.addWidget(chip)
             self._legend_chips.append(chip)
         ref_chip = QLabel("┄ Mẫu chuẩn", parent=group)
-        ref_chip.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        ref_chip.setStyleSheet("font-size: 10px;")
         legend_row.addWidget(ref_chip)
         self._legend_chips.append(ref_chip)
         legend_row.addStretch(1)
