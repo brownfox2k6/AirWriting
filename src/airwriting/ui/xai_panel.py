@@ -307,7 +307,7 @@ class XAIExplainPanel(QWidget):
             legend_row.addWidget(chip)
             self._legend_chips.append(chip)
         ref_chip = QLabel("┄ Mẫu chuẩn", parent=group)
-        ref_chip.setStyleSheet("color: #64748b; font-size: 10px;")
+        ref_chip.setStyleSheet("font-size: 10px;")
         legend_row.addWidget(ref_chip)
         self._legend_chips.append(ref_chip)
         legend_row.addStretch(1)

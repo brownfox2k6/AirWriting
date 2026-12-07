@@ -2215,6 +2215,12 @@ def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawe
         assert window.is_facilitator_drawer_open is False
         assert window.camera_view.dwell_button_state is not None
         assert window.active_mechanism_id is DemoMechanismId.M2
+
+        # Facilitator drawer stylesheet must use Qt palette roles so Dark/Light OS themes work
+        drawer_css = window._facilitator_drawer.styleSheet().lower()
+        assert "palette(" in drawer_css
+        assert "#f1f5f9" not in drawer_css
+        assert "#0f172a" not in drawer_css
     finally:
         window.close()
         qt_app.processEvents()

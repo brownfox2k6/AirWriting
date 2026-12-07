@@ -230,7 +230,7 @@ class MainWindow(QMainWindow):
 
         self.mechanism_badge_label = QLabel("", parent=self)
         self.mechanism_badge_label.setStyleSheet(
-            "background-color: #1e293b; color: #e2e8f0; border: 1px solid #334155; "
+            "background-color: #1e293b; color: #e2e8f0; border: 1px solid #475569; "
             "border-radius: 10px; padding: 2px 8px; font-weight: bold;"
         )
         self.compact_hint_label = QLabel("", parent=self)
@@ -246,7 +246,6 @@ class MainWindow(QMainWindow):
 
         self._feedback_label = QLabel("", parent=self)
         self._feedback_label.setWordWrap(True)
-        self._feedback_label.setStyleSheet("color: #94a3b8;")
         self._feedback_timer = QTimer(self)
         self._feedback_timer.setSingleShot(True)
         self._feedback_timer.timeout.connect(self._clear_feedback)
@@ -413,16 +412,14 @@ class MainWindow(QMainWindow):
         # Collapsible Facilitator Drawer (hidden by default in Demo Mode)
         self._facilitator_drawer = QFrame(central)
         self._facilitator_drawer.setFrameShape(QFrame.Shape.StyledPanel)
-        self._facilitator_drawer.setStyleSheet(
-            "QFrame#facilitatorDrawer { background-color: #f1f5f9; border: 1px solid #cbd5e1; "
-            "border-radius: 6px; } "
-            "QFrame#facilitatorDrawer QLabel, "
-            "QFrame#facilitatorDrawer QCheckBox, "
-            "QFrame#facilitatorDrawer QGroupBox, "
-            "QFrame#facilitatorDrawer QGroupBox::title "
-            "{ color: #0f172a; background: transparent; }"
-        )
         self._facilitator_drawer.setObjectName("facilitatorDrawer")
+        self._facilitator_drawer.setStyleSheet(
+            "QFrame#facilitatorDrawer { "
+            "background-color: palette(alternate-base); "
+            "border: 1px solid palette(mid); "
+            "border-radius: 6px; "
+            "}"
+        )
         drawer_layout = QVBoxLayout(self._facilitator_drawer)
         drawer_layout.setContentsMargins(10, 8, 10, 8)
         drawer_layout.setSpacing(8)
