@@ -149,6 +149,7 @@ def _rank_biserial(diff: np.ndarray) -> float:
 
 def _wilcoxon(a: np.ndarray, b: np.ndarray) -> dict[str, Any]:
     diff = a - b
+    zero_difference_count = int(np.count_nonzero(diff == 0))
     if not len(diff):
         return {
             "statistic": None,
@@ -158,6 +159,7 @@ def _wilcoxon(a: np.ndarray, b: np.ndarray) -> dict[str, Any]:
             "effect_size_name": "matched_pairs_rank_biserial",
             "n": 0,
             "zero_differences": False,
+            "zero_difference_count": 0,
             "warnings": [],
             "significant": None,
         }
@@ -178,7 +180,8 @@ def _wilcoxon(a: np.ndarray, b: np.ndarray) -> dict[str, Any]:
                     "effect_size": None,
                     "effect_size_name": "matched_pairs_rank_biserial",
                     "n": len(diff),
-                    "zero_differences": False,
+                    "zero_differences": zero_difference_count > 0,
+                    "zero_difference_count": zero_difference_count,
                     "warnings": [str(exc)],
                     "significant": None,
                 }
@@ -192,7 +195,8 @@ def _wilcoxon(a: np.ndarray, b: np.ndarray) -> dict[str, Any]:
             "effect_size": _rank_biserial(diff),
             "effect_size_name": "matched_pairs_rank_biserial",
             "n": len(diff),
-            "zero_differences": False,
+            "zero_differences": zero_difference_count > 0,
+            "zero_difference_count": zero_difference_count,
             "warnings": caught_warnings,
             "significant": adjusted < 0.05,
         }
@@ -205,6 +209,7 @@ def _wilcoxon(a: np.ndarray, b: np.ndarray) -> dict[str, Any]:
         "effect_size_name": "matched_pairs_rank_biserial",
         "n": len(diff),
         "zero_differences": True,
+        "zero_difference_count": zero_difference_count,
         "warnings": [],
         "significant": adjusted < 0.05,
     }

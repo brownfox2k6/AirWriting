@@ -68,6 +68,34 @@ def test_zero_difference_is_explicit_and_not_an_inference_failure(tmp_path: Path
     ]["pairwise"]
     assert all(c["p_raw"] == 1.0 and c["p_adjusted"] == 1.0 for c in comparisons)
     assert all(c["effect_size"] == 0.0 and c["zero_differences"] is True for c in comparisons)
+    assert all(c["zero_difference_count"] == 12 for c in comparisons)
+
+
+def test_mixed_zero_differences_are_reported(tmp_path: Path) -> None:
+    participant_csv, chartype_csv = _aggregated_dataset(tmp_path)
+    with participant_csv.open("r", encoding="utf-8", newline="") as source:
+        rows = list(csv.DictReader(source))
+        fields = list(rows[0])
+    for row in rows:
+        base = int(row["participant_id"][1:])
+        offset = {"M1": 0, "M2": 1, "M3": 3}[row["mechanism"]]
+        row["task_time_mean_s"] = str(base + offset)
+    # One participant has an exact M1/M2 tie; the remaining paired differences are nonzero.
+    for row in rows:
+        if row["participant_id"] == "P01" and row["mechanism"] == "M2":
+            row["task_time_mean_s"] = "1"
+    with participant_csv.open("w", encoding="utf-8", newline="") as destination:
+        writer = csv.DictWriter(destination, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    result = analyze_experiment(participant_csv, chartype_csv)
+    comparison = result_to_dict(result)["research_questions"]["rq1"]["metrics"]["task_time_mean_s"][
+        "pairwise"
+    ][0]
+    assert comparison["n"] == 12
+    assert comparison["zero_differences"] is True
+    assert comparison["zero_difference_count"] == 1
 
 
 def test_missing_and_duplicate_participant_mechanism_rows_are_reported(tmp_path: Path) -> None:
