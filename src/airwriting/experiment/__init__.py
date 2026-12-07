@@ -1,5 +1,28 @@
-"""Experiment runner, automatic anomaly detection, and telemetry CSV utilities."""
+"""Experiment scheduling, anomaly detection, questionnaires, and telemetry CSV utilities."""
 
+from airwriting.experiment.questionnaires import (
+    BLOCK_QUESTIONNAIRE_COLUMNS,
+    NASA_TLX_SUBSCALES,
+    SESSION_SUMMARY_COLUMNS,
+    VALID_MECHANISMS,
+    BlockQuestionnaireResponse,
+    SessionSummaryResponse,
+    append_block_questionnaire,
+    append_session_summary,
+    compute_delta_borg,
+    compute_nasa_tlx_total,
+    compute_sus_score,
+    read_block_questionnaires,
+    read_session_summaries,
+    validate_mechanism_ranking,
+)
+from airwriting.experiment.schedule import (
+    BALANCED_PERMUTATIONS,
+    CodeBlock,
+    MechanismBlockSchedule,
+    ParticipantSchedule,
+    generate_participant_schedule,
+)
 from airwriting.experiment.telemetry import (
     TELEMETRY_CSV_COLUMNS,
     AnomalyDetectionConfig,
@@ -15,13 +38,32 @@ from airwriting.experiment.telemetry import (
 
 __all__ = [
     "AnomalyDetectionConfig",
+    "BALANCED_PERMUTATIONS",
+    "BLOCK_QUESTIONNAIRE_COLUMNS",
+    "BlockQuestionnaireResponse",
+    "CodeBlock",
+    "MechanismBlockSchedule",
+    "NASA_TLX_SUBSCALES",
+    "ParticipantSchedule",
+    "SESSION_SUMMARY_COLUMNS",
+    "SessionSummaryResponse",
     "TELEMETRY_CSV_COLUMNS",
     "TelemetryCsvWriter",
     "TrialRecord",
     "TrialTelemetryTracker",
+    "VALID_MECHANISMS",
+    "append_block_questionnaire",
+    "append_session_summary",
+    "compute_delta_borg",
+    "compute_nasa_tlx_total",
+    "compute_sus_score",
+    "generate_participant_schedule",
     "is_false_end_break",
     "is_false_start_stroke",
     "is_premature_commit_false_end",
+    "read_block_questionnaires",
+    "read_session_summaries",
     "stroke_duration_s",
     "stroke_path_length",
+    "validate_mechanism_ranking",
 ]
