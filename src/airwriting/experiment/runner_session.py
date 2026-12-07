@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from importlib import import_module
 from pathlib import Path
+from typing import Final, Literal
 
 from airwriting.config import AppConfig, load_config
 from airwriting.core.trajectory import CharacterSample, Stroke
+from airwriting.experiment.questionnaires import (
+    BlockQuestionnaireResponse,
+    SessionSummaryResponse,
+    append_block_questionnaire,
+    append_session_summary,
+    compute_delta_borg,
+    compute_nasa_tlx_total,
+)
 from airwriting.experiment.schedule import (
     MechanismBlockSchedule,
     ParticipantSchedule,
@@ -27,15 +36,19 @@ from airwriting.recognition.base import Prediction, Recognizer
 from airwriting.recognition.dollar_p import DollarPRecognizer
 from airwriting.recognition.renderer import build_default_36_samples
 
+DEFAULT_FACILITATOR_NOTE: Final[str] = "technical_incident"
+
 
 class RunnerState(StrEnum):
-    """High-level experiment workflow states, independent of many Qt."""
+    """High-level experiment workflow states, independent of Qt."""
 
     SETUP = "setup"
     PRE_BLOCK = "pre_block"
     WARM_UP = "warm_up"
     FORMAL_CODES = "formal_codes"
+    POST_BLOCK = "post_block"
     REST_NEXT_BLOCK = "rest_next_block"
+    END_SESSION = "end_session"
     FINISHED = "finished"
 
 
@@ -58,6 +71,14 @@ class RunnerViewState:
     total_blocks: int = 0
     awaiting_rewrite: bool = False
     message: str = ""
+    rest_remaining_s: float = 0.0
+    questionnaires_enabled: bool = False
+    borg_pre_done: bool = False
+    borg_post_done: bool = False
+    nasa_tlx_done: bool = False
+    obs_false_start: int = 0
+    obs_false_end: int = 0
+    obs_note_count: int = 0
 
 
 Clock = Callable[[], float]
@@ -94,7 +115,7 @@ def build_configured_recognizer(
 
 
 class RunnerSession:
-    """Orchestrate one generated participant schedule and its telemetry lifecycle."""
+    """Orchestrate one participant schedule, facilitator logs, rest timer, and questionnaires."""
 
     def __init__(
         self,
@@ -104,6 +125,8 @@ class RunnerSession:
         mobilenet_checkpoint: Path | str | None = None,
         official_writer: TelemetryCsvWriter,
         warmup_writer: TelemetryCsvWriter | None = None,
+        block_questionnaires_path: Path | str | None = None,
+        session_summary_path: Path | str | None = None,
         clock: Clock = time.perf_counter,
     ) -> None:
         self._config = load_config() if config is None else config
@@ -122,6 +145,31 @@ class RunnerSession:
             and warmup_writer.path.resolve() == official_writer.path.resolve()
         ):
             raise ValueError("Official and warm-up telemetry must use separate CSV files")
+
+        if (block_questionnaires_path is None) != (session_summary_path is None):
+            raise ValueError(
+                "Both block_questionnaires_path and session_summary_path must be provided together"
+            )
+        self._block_questionnaires_path: Path | None = (
+            Path(block_questionnaires_path) if block_questionnaires_path is not None else None
+        )
+        self._session_summary_path: Path | None = (
+            Path(session_summary_path) if session_summary_path is not None else None
+        )
+        if self._block_questionnaires_path is not None and self._session_summary_path is not None:
+            resolved_paths = [
+                official_writer.path.resolve(),
+                self._block_questionnaires_path.resolve(),
+                self._session_summary_path.resolve(),
+            ]
+            if warmup_writer is not None:
+                resolved_paths.append(warmup_writer.path.resolve())
+            if len(set(resolved_paths)) != len(resolved_paths):
+                raise ValueError("Telemetry and questionnaire CSV outputs must use distinct files")
+
+        self._questionnaires_enabled: bool = (
+            self._block_questionnaires_path is not None and self._session_summary_path is not None
+        )
         self._clock = clock
         self._tracker = TrialTelemetryTracker(self._config)
         self._schedule: ParticipantSchedule | None = None
@@ -133,6 +181,14 @@ class RunnerSession:
         self._attempt_no = 0
         self._rewrite_count = 0
         self._rest_started_at: float | None = None
+        self._rest_remaining_s: float = 0.0
+        self._rest_skipped: bool = False
+        self._pending_borg_pre: float | None = None
+        self._pending_borg_post: float | None = None
+        self._pending_nasa_tlx_done: bool = False
+        self._obs_false_start: int = 0
+        self._obs_false_end: int = 0
+        self._obs_note_count: int = 0
         self._awaiting_rewrite = False
         self._last_committed_sample: CharacterSample | None = None
         self._message = ""
@@ -153,6 +209,26 @@ class RunnerSession:
     @property
     def awaiting_rewrite(self) -> bool:
         return self._awaiting_rewrite
+
+    @property
+    def questionnaires_enabled(self) -> bool:
+        return self._questionnaires_enabled
+
+    @property
+    def official_csv_path(self) -> Path:
+        return self._official_writer.path
+
+    @property
+    def block_questionnaires_path(self) -> Path | None:
+        return self._block_questionnaires_path
+
+    @property
+    def session_summary_path(self) -> Path | None:
+        return self._session_summary_path
+
+    @property
+    def is_trial_active(self) -> bool:
+        return self._tracker.is_trial_active
 
     @property
     def view(self) -> RunnerViewState:
@@ -183,6 +259,14 @@ class RunnerSession:
             total_blocks=0 if self._schedule is None else len(self._schedule.blocks),
             awaiting_rewrite=self._awaiting_rewrite,
             message=self._message,
+            rest_remaining_s=self._rest_remaining_s,
+            questionnaires_enabled=self._questionnaires_enabled,
+            borg_pre_done=self._pending_borg_pre is not None,
+            borg_post_done=self._pending_borg_post is not None,
+            nasa_tlx_done=self._pending_nasa_tlx_done,
+            obs_false_start=self._obs_false_start,
+            obs_false_end=self._obs_false_end,
+            obs_note_count=self._obs_note_count,
         )
 
     def start(self, participant_id: str, *, timestamp_s: float | None = None) -> RunnerViewState:
@@ -192,8 +276,29 @@ class RunnerSession:
         self._now(timestamp_s)
         self._schedule = generate_participant_schedule(participant_id, self._config)
         self._block_index = 0
+        self._pending_borg_pre = None
+        self._pending_borg_post = None
+        self._pending_nasa_tlx_done = False
+        self._rest_started_at = None
+        self._rest_remaining_s = 0.0
+        self._rest_skipped = False
         self._state = RunnerState.PRE_BLOCK
-        self._message = "Prepare the first mechanism block."
+        self._message = (
+            "Đánh giá mức độ mỏi tay (Borg CR10) trước khi bắt đầu block."
+            if self._questionnaires_enabled
+            else "Prepare the first mechanism block."
+        )
+        return self.view
+
+    def submit_pre_block_borg(self, score: float) -> RunnerViewState:
+        """Record pre-block Borg CR10 score using #40 validation and unlock block start."""
+        if not self._questionnaires_enabled:
+            raise RuntimeError("Questionnaires are not configured for this RunnerSession")
+        if self._state is not RunnerState.PRE_BLOCK:
+            raise RuntimeError(f"Cannot submit pre-block Borg CR10 while in {self._state.value}")
+        compute_delta_borg(score, 0.0)
+        self._pending_borg_pre = float(score)
+        self._message = "Đã ghi nhận Borg trước block — sẵn sàng bắt đầu."
         return self.view
 
     def begin_block(self, *, timestamp_s: float | None = None) -> RunnerViewState:
@@ -202,6 +307,8 @@ class RunnerSession:
             raise RuntimeError(f"Cannot begin a mechanism block while in {self._state.value}")
         if self._current_block() is None:
             raise RuntimeError("Participant schedule has no remaining mechanism block")
+        if self._questionnaires_enabled and self._pending_borg_pre is None:
+            raise RuntimeError("Submit pre-block Borg CR10 before beginning the mechanism block")
         self._state = RunnerState.WARM_UP
         self._warmup_index = 0
         self._attempt_no = 0
@@ -210,15 +317,176 @@ class RunnerSession:
         self._start_trial(self._now(timestamp_s))
         return self.view
 
+    def submit_post_block_borg(self, score: float) -> RunnerViewState:
+        """Record post-block Borg CR10 rating during POST_BLOCK."""
+        if not self._questionnaires_enabled:
+            raise RuntimeError("Questionnaires are not configured for this RunnerSession")
+        if self._state is not RunnerState.POST_BLOCK:
+            raise RuntimeError(f"Cannot submit post-block Borg CR10 while in {self._state.value}")
+        compute_delta_borg(0.0, score)
+        self._pending_borg_post = float(score)
+        self._message = "Đã ghi nhận Borg sau block — tiếp tục bảng hỏi NASA-TLX."
+        return self.view
+
+    def submit_post_block_nasa_tlx(
+        self,
+        subscales: Mapping[str, float],
+        *,
+        timestamp_s: float | None = None,
+    ) -> RunnerViewState:
+        """Validate & append block questionnaire CSV via #40, then transition to rest/next/end."""
+        if not self._questionnaires_enabled:
+            raise RuntimeError("Questionnaires are not configured for this RunnerSession")
+        if self._state is not RunnerState.POST_BLOCK:
+            raise RuntimeError(f"Cannot submit NASA-TLX while in {self._state.value}")
+        if self._pending_borg_pre is None or self._pending_borg_post is None:
+            raise RuntimeError("Pre-block and post-block Borg CR10 must be recorded first")
+        block = self._current_block()
+        assert block is not None and self._schedule is not None
+        assert self._block_questionnaires_path is not None
+
+        compute_nasa_tlx_total(subscales)
+        now = self._now(timestamp_s)
+
+        response = BlockQuestionnaireResponse(
+            participant_id=self._schedule.participant_id,
+            order_group=str(self._schedule.order_group),
+            mechanism=block.mechanism,
+            borg_pre=self._pending_borg_pre,
+            borg_post=self._pending_borg_post,
+            nasa_mental=subscales["mental"],
+            nasa_physical=subscales["physical"],
+            nasa_temporal=subscales["temporal"],
+            nasa_performance=subscales["performance"],
+            nasa_effort=subscales["effort"],
+            nasa_frustration=subscales["frustration"],
+        )
+        append_block_questionnaire(self._block_questionnaires_path, response)
+
+        self._pending_borg_pre = None
+        self._pending_borg_post = None
+        self._pending_nasa_tlx_done = True
+        self._block_index += 1
+
+        if self._block_index >= len(self._schedule.blocks):
+            self._rest_started_at = None
+            self._rest_remaining_s = 0.0
+            self._rest_skipped = False
+            self._state = RunnerState.END_SESSION
+            self._message = "Hoàn tất 3 block — vui lòng điền bảng hỏi SUS và xếp hạng cơ chế."
+            return self.view
+
+        remaining = self._update_rest_remaining(now)
+        if remaining <= 0.0 or self._rest_skipped:
+            self._rest_started_at = None
+            self._rest_remaining_s = 0.0
+            self._rest_skipped = False
+            self._pending_nasa_tlx_done = False
+            self._state = RunnerState.PRE_BLOCK
+            self._message = "Đánh giá mức độ mỏi tay (Borg CR10) trước block tiếp theo."
+        else:
+            self._state = RunnerState.REST_NEXT_BLOCK
+            self._message = "Nghỉ giữa block trước khi bắt đầu cơ chế tiếp theo."
+        return self.view
+
+    def submit_session_summary(
+        self,
+        *,
+        sus_answers: Sequence[int],
+        rank_1st: str,
+        rank_2nd: str,
+        rank_3rd: str,
+        comment: str = "",
+    ) -> RunnerViewState:
+        """Validate & append post-session SUS + ranking CSV via #40 and finish session."""
+        if not self._questionnaires_enabled:
+            raise RuntimeError("Questionnaires are not configured for this RunnerSession")
+        if self._state is not RunnerState.END_SESSION:
+            raise RuntimeError(f"Cannot submit session summary while in {self._state.value}")
+        assert self._schedule is not None and self._session_summary_path is not None
+
+        response = SessionSummaryResponse(
+            participant_id=self._schedule.participant_id,
+            sus_answers=tuple(sus_answers),
+            rank_1st=rank_1st,
+            rank_2nd=rank_2nd,
+            rank_3rd=rank_3rd,
+            comment=comment,
+        )
+        append_session_summary(self._session_summary_path, response)
+        self._state = RunnerState.FINISHED
+        self._message = "Hoàn tất phiên thực nghiệm."
+        self.close()
+        return self.view
+
+    def skip_rest(self) -> RunnerViewState:
+        """Allow facilitator-confirmed skip of the inter-block rest countdown."""
+        if self._state is RunnerState.POST_BLOCK and self._rest_started_at is not None:
+            self._rest_skipped = True
+            self._rest_started_at = None
+            self._rest_remaining_s = 0.0
+            self._message = "Đã bỏ qua thời gian nghỉ — hoàn tất bảng hỏi để tiếp tục."
+            return self.view
+        if self._state is RunnerState.REST_NEXT_BLOCK:
+            self._rest_skipped = False
+            self._rest_started_at = None
+            self._rest_remaining_s = 0.0
+            self._pending_borg_pre = None
+            self._pending_nasa_tlx_done = False
+            self._state = RunnerState.PRE_BLOCK
+            self._message = (
+                "Đánh giá mức độ mỏi tay (Borg CR10) trước block tiếp theo."
+                if self._questionnaires_enabled
+                else "Next mechanism block is ready."
+            )
+            return self.view
+        return self.view
+
     def tick(self, *, timestamp_s: float | None = None) -> RunnerViewState:
         """Advance a rest interval using monotonic seconds supplied by caller or clock."""
-        if self._state is RunnerState.REST_NEXT_BLOCK and self._rest_started_at is not None:
-            now = self._now(timestamp_s)
-            if now - self._rest_started_at >= self._config.experiment.rest_duration_s:
+        if self._state is RunnerState.POST_BLOCK and self._rest_started_at is not None:
+            self._update_rest_remaining(self._now(timestamp_s))
+        elif self._state is RunnerState.REST_NEXT_BLOCK and self._rest_started_at is not None:
+            remaining = self._update_rest_remaining(self._now(timestamp_s))
+            if remaining <= 0.0:
                 self._rest_started_at = None
+                self._rest_remaining_s = 0.0
+                self._rest_skipped = False
+                self._pending_borg_pre = None
+                self._pending_nasa_tlx_done = False
                 self._state = RunnerState.PRE_BLOCK
-                self._message = "Next mechanism block is ready."
+                self._message = (
+                    "Đánh giá mức độ mỏi tay (Borg CR10) trước block tiếp theo."
+                    if self._questionnaires_enabled
+                    else "Next mechanism block is ready."
+                )
         return self.view
+
+    def record_observer_flag(self, flag: Literal["false_start", "false_end"]) -> bool:
+        """Accumulate facilitator F1/F2 observation flag on active trial without interrupting."""
+        if flag not in ("false_start", "false_end"):
+            raise ValueError(
+                f"Unsupported observer flag {flag!r}; expected 'false_start'|'false_end'"
+            )
+        if not self._tracker.is_trial_active:
+            return False
+        self._tracker.add_observer_flag(flag)
+        if flag == "false_start":
+            self._obs_false_start += 1
+        else:
+            self._obs_false_end += 1
+        return True
+
+    def record_facilitator_note(self, note: str = DEFAULT_FACILITATOR_NOTE) -> bool:
+        """Append a facilitator F3 technical incident note to active trial without interrupting."""
+        if not isinstance(note, str):
+            raise ValueError("note must be a string")
+        if not self._tracker.is_trial_active:
+            return False
+        cleaned = note.strip() or DEFAULT_FACILITATOR_NOTE
+        self._tracker.append_note(cleaned)
+        self._obs_note_count += 1
+        return True
 
     def on_interaction_snapshot(
         self,
@@ -366,17 +634,47 @@ class RunnerSession:
 
     def _finish_block(self, timestamp_s: float) -> None:
         assert self._schedule is not None
-        self._block_index += 1
         self._attempt_no = 0
         self._rewrite_count = 0
+        self._obs_false_start = 0
+        self._obs_false_end = 0
+        self._obs_note_count = 0
+
+        if self._questionnaires_enabled:
+            self._pending_borg_post = None
+            self._pending_nasa_tlx_done = False
+            self._rest_skipped = False
+            self._state = RunnerState.POST_BLOCK
+            has_next_block = (self._block_index + 1) < len(self._schedule.blocks)
+            if has_next_block and self._config.experiment.rest_duration_s > 0.0:
+                self._rest_started_at = timestamp_s
+                self._rest_remaining_s = float(self._config.experiment.rest_duration_s)
+            else:
+                self._rest_started_at = None
+                self._rest_remaining_s = 0.0
+            self._message = "Hoàn tất block — đánh giá Borg sau block và NASA-TLX."
+            return
+
+        self._block_index += 1
         if self._block_index >= len(self._schedule.blocks):
             self._state = RunnerState.FINISHED
+            self._rest_started_at = None
+            self._rest_remaining_s = 0.0
             self._message = "Experiment complete."
             self.close()
             return
         self._state = RunnerState.REST_NEXT_BLOCK
         self._rest_started_at = timestamp_s
+        self._rest_remaining_s = float(self._config.experiment.rest_duration_s)
         self._message = "Rest before the next mechanism block."
+
+    def _update_rest_remaining(self, now: float) -> float:
+        if self._rest_started_at is None or self._rest_skipped:
+            self._rest_remaining_s = 0.0
+            return 0.0
+        elapsed = max(0.0, now - self._rest_started_at)
+        self._rest_remaining_s = max(0.0, float(self._config.experiment.rest_duration_s) - elapsed)
+        return self._rest_remaining_s
 
     def _start_trial(self, timestamp_s: float) -> None:
         target = self._current_target()
@@ -396,6 +694,9 @@ class RunnerSession:
         )
         self._attempt_no = 1
         self._rewrite_count = 0
+        self._obs_false_start = 0
+        self._obs_false_end = 0
+        self._obs_note_count = 0
         self._awaiting_rewrite = False
 
     def _current_target(self) -> str:

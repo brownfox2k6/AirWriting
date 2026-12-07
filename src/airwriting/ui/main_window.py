@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -30,7 +31,12 @@ from airwriting.core.camera import CameraWorker, FrameSource, Handedness, OpenCV
 from airwriting.core.collector import DEFAULT_COLLECTION_DIR
 from airwriting.core.tracking import HandDetector, HandTracker, TrackingResult, TrackingState
 from airwriting.core.trajectory import CharacterSample, Stroke
-from airwriting.experiment.runner_session import RunnerSession, RunnerState, RunnerViewState
+from airwriting.experiment.runner_session import (
+    Clock,
+    RunnerSession,
+    RunnerState,
+    RunnerViewState,
+)
 from airwriting.experiment.telemetry import TelemetryCsvWriter
 from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
 from airwriting.interaction.m1_dwell import M1DwellMechanism
@@ -121,6 +127,7 @@ class MainWindow(QMainWindow):
         )
         self._app_mode = AppMode.DEMO
         self._experiment_session = experiment_session
+        self._configured_runner_block_index: int | None = None
         self._camera_index = camera_index
         self._frame_source_factory: Callable[[], FrameSource] = (
             frame_source_factory
@@ -451,9 +458,14 @@ class MainWindow(QMainWindow):
         self._demo_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._demo_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._demo_scroll.setWidget(self._demo_panel)
+        self._experiment_scroll = QScrollArea(sidebar)
+        self._experiment_scroll.setWidgetResizable(True)
+        self._experiment_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._experiment_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._experiment_scroll.setWidget(self._experiment_panel)
         self._mode_stack.addWidget(self._demo_scroll)
         self._mode_stack.addWidget(self._collector_panel)
-        self._mode_stack.addWidget(self._experiment_panel)
+        self._mode_stack.addWidget(self._experiment_scroll)
 
         sidebar_layout.addWidget(switcher_group)
         sidebar_layout.addWidget(self._mode_stack, stretch=1)
@@ -711,29 +723,76 @@ class MainWindow(QMainWindow):
         official_csv_path: Path | str,
         *,
         warmup_csv_path: Path | str | None = None,
+        block_questionnaires_path: Path | str | None = None,
+        session_summary_path: Path | str | None = None,
+        enable_questionnaires: bool = True,
         recognizer: Recognizer | None = None,
         mobilenet_checkpoint: Path | str | None = None,
+        clock: Clock | None = None,
     ) -> RunnerSession:
         """Create a runner session with caller-selected output paths and optional recognizer."""
+        official_path = Path(official_csv_path)
         if (
             warmup_csv_path is not None
-            and Path(warmup_csv_path).resolve() == Path(official_csv_path).resolve()
+            and Path(warmup_csv_path).resolve() == official_path.resolve()
         ):
             raise ValueError("Official and warm-up telemetry must use separate CSV files")
-        if self._experiment_session is not None:
+        resolved_block_q: Path | str | None = block_questionnaires_path
+        resolved_session_s: Path | str | None = session_summary_path
+        if not enable_questionnaires:
+            if resolved_block_q is not None or resolved_session_s is not None:
+                raise ValueError(
+                    "Cannot pass questionnaire CSV paths when enable_questionnaires=False"
+                )
+        elif resolved_block_q is None and resolved_session_s is None:
+            resolved_block_q = official_path.parent / "block_questionnaires.csv"
+            resolved_session_s = official_path.parent / "session_summary.csv"
+        elif (resolved_block_q is None) != (resolved_session_s is None):
+            raise ValueError(
+                "Both block_questionnaires_path and session_summary_path must be provided together"
+            )
+        if resolved_block_q is not None and resolved_session_s is not None:
+            candidate_paths = [
+                official_path.resolve(),
+                Path(resolved_block_q).resolve(),
+                Path(resolved_session_s).resolve(),
+            ]
+            if warmup_csv_path is not None:
+                candidate_paths.append(Path(warmup_csv_path).resolve())
+            if len(set(candidate_paths)) != len(candidate_paths):
+                raise ValueError("Telemetry and questionnaire CSV outputs must use distinct files")
+
+        if (
+            self._experiment_session is not None
+            and self._experiment_session.official_csv_path.resolve() == official_path.resolve()
+        ):
             self._experiment_session.close()
-        official_writer = TelemetryCsvWriter(official_csv_path)
+        official_writer = TelemetryCsvWriter(official_path)
         warmup_writer: TelemetryCsvWriter | None = None
         try:
             if warmup_csv_path is not None:
                 warmup_writer = TelemetryCsvWriter(warmup_csv_path)
-            session = RunnerSession(
-                self._config,
-                recognizer=recognizer,
-                mobilenet_checkpoint=mobilenet_checkpoint,
-                official_writer=official_writer,
-                warmup_writer=warmup_writer,
-            )
+            if clock is None:
+                session = RunnerSession(
+                    self._config,
+                    recognizer=recognizer,
+                    mobilenet_checkpoint=mobilenet_checkpoint,
+                    official_writer=official_writer,
+                    warmup_writer=warmup_writer,
+                    block_questionnaires_path=resolved_block_q,
+                    session_summary_path=resolved_session_s,
+                )
+            else:
+                session = RunnerSession(
+                    self._config,
+                    recognizer=recognizer,
+                    mobilenet_checkpoint=mobilenet_checkpoint,
+                    official_writer=official_writer,
+                    warmup_writer=warmup_writer,
+                    block_questionnaires_path=resolved_block_q,
+                    session_summary_path=resolved_session_s,
+                    clock=clock,
+                )
         except Exception:
             official_writer.close()
             if warmup_writer is not None:
@@ -747,6 +806,7 @@ class MainWindow(QMainWindow):
         if self._experiment_session is not None and self._experiment_session is not session:
             self._experiment_session.close()
         self._experiment_session = session
+        self._configured_runner_block_index = None
         self.experiment_runner_widget.set_session(session)
         self._update_mechanism_controls()
 
@@ -755,6 +815,24 @@ class MainWindow(QMainWindow):
             RunnerState.SETUP,
             RunnerState.FINISHED,
         )
+
+    def _runner_trial_active(self) -> bool:
+        return self._experiment_session is not None and self._experiment_session.state in (
+            RunnerState.WARM_UP,
+            RunnerState.FORMAL_CODES,
+        )
+
+    def _m3_accepts_keys(self) -> bool:
+        if not isinstance(self._interaction_mechanism, M3SpacebarMechanism):
+            return False
+        if self._app_mode is AppMode.EXPERIMENT_RUNNER:
+            return (
+                self._experiment_session is not None
+                and self._experiment_session.state
+                in (RunnerState.WARM_UP, RunnerState.FORMAL_CODES)
+                and not self._experiment_session.awaiting_rewrite
+            )
+        return True
 
     def _update_mechanism_controls(self) -> None:
         enabled = not self._runner_block_active()
@@ -766,7 +844,14 @@ class MainWindow(QMainWindow):
         session = self._experiment_session
         if session is None:
             return
-        if state.state is RunnerState.PRE_BLOCK and session.schedule is not None:
+        if state.state is RunnerState.SETUP:
+            self._configured_runner_block_index = None
+        elif (
+            state.state is RunnerState.PRE_BLOCK
+            and session.schedule is not None
+            and state.block_index != self._configured_runner_block_index
+        ):
+            self._configured_runner_block_index = state.block_index
             block = session.schedule.blocks[state.block_index - 1]
             mechanism_id = DemoMechanismId(block.mechanism)
             if self._interaction_mechanism is not None:
@@ -874,11 +959,14 @@ class MainWindow(QMainWindow):
             {
                 AppMode.DEMO: self._demo_scroll,
                 AppMode.DATA_COLLECTOR: self._collector_panel,
-                AppMode.EXPERIMENT_RUNNER: self._experiment_panel,
+                AppMode.EXPERIMENT_RUNNER: self._experiment_scroll,
             }[mode]
         )
         self._output_bar_widget.setVisible(mode is AppMode.DEMO)
-        self._backspace_shortcut.setEnabled(mode is not AppMode.EXPERIMENT_RUNNER)
+        non_runner = mode is not AppMode.EXPERIMENT_RUNNER
+        self._undo_shortcut.setEnabled(non_runner)
+        self._clear_shortcut.setEnabled(non_runner)
+        self._backspace_shortcut.setEnabled(non_runner)
         self.setWindowTitle(
             {
                 AppMode.DEMO: "AirWriting — Demo Mode (Trạm tra cứu & Cơ chế M1/M2/M3)",
@@ -1342,15 +1430,28 @@ class MainWindow(QMainWindow):
             event.accept()
             return
         if self._app_mode is AppMode.EXPERIMENT_RUNNER:
-            if event.key() == Qt.Key.Key_Backspace:
-                self._runner_backspace()
+            if event.key() == Qt.Key.Key_F1:
+                self.experiment_runner_widget.trigger_facilitator_flag("false_start")
                 event.accept()
                 return
-            if event.key() == Qt.Key.Key_R:
-                self._runner_rewrite()
+            if event.key() == Qt.Key.Key_F2:
+                self.experiment_runner_widget.trigger_facilitator_flag("false_end")
                 event.accept()
                 return
-        if isinstance(self._interaction_mechanism, M3SpacebarMechanism):
+            if event.key() == Qt.Key.Key_F3:
+                self.experiment_runner_widget.trigger_facilitator_note()
+                event.accept()
+                return
+            if self._runner_trial_active():
+                if event.key() == Qt.Key.Key_Backspace:
+                    self._runner_backspace()
+                    event.accept()
+                    return
+                if event.key() == Qt.Key.Key_R:
+                    self._runner_rewrite()
+                    event.accept()
+                    return
+        if self._m3_accepts_keys() and isinstance(self._interaction_mechanism, M3SpacebarMechanism):
             if event.key() == Qt.Key.Key_Space:
                 self._interaction_mechanism.on_space_pressed()
                 event.accept()
@@ -1368,7 +1469,7 @@ class MainWindow(QMainWindow):
         if event.isAutoRepeat():
             event.accept()
             return
-        if isinstance(self._interaction_mechanism, M3SpacebarMechanism):
+        if self._m3_accepts_keys() and isinstance(self._interaction_mechanism, M3SpacebarMechanism):
             if event.key() == Qt.Key.Key_Space:
                 self._interaction_mechanism.on_space_released()
                 event.accept()
@@ -1379,9 +1480,20 @@ class MainWindow(QMainWindow):
         super().keyReleaseEvent(event)
 
     def eventFilter(self, watched: QObject, event: QEvent | None) -> bool:
-        if event is None or isinstance(watched, QAbstractSpinBox):
+        if event is None:
             return False
-        if isinstance(watched, QLineEdit) and not watched.isReadOnly():
+        if (
+            self._app_mode is AppMode.EXPERIMENT_RUNNER
+            and isinstance(event, QKeyEvent)
+            and event.type() is QEvent.Type.KeyPress
+            and not event.isAutoRepeat()
+            and event.key() in (Qt.Key.Key_F1, Qt.Key.Key_F2, Qt.Key.Key_F3)
+        ):
+            self.keyPressEvent(event)
+            return True
+        if isinstance(watched, QAbstractSpinBox):
+            return False
+        if isinstance(watched, (QLineEdit, QPlainTextEdit)) and not watched.isReadOnly():
             return False
         if isinstance(event, QKeyEvent):
             if (
@@ -1393,37 +1505,33 @@ class MainWindow(QMainWindow):
                 return True
             if (
                 self._app_mode is AppMode.EXPERIMENT_RUNNER
+                and self._runner_trial_active()
                 and event.type() is QEvent.Type.KeyPress
                 and not event.isAutoRepeat()
                 and event.key() in (Qt.Key.Key_Backspace, Qt.Key.Key_R)
             ):
                 self.keyPressEvent(event)
                 return True
-            if isinstance(self._interaction_mechanism, M3SpacebarMechanism):
+            if self._m3_accepts_keys() and event.key() in (
+                Qt.Key.Key_Space,
+                Qt.Key.Key_Return,
+                Qt.Key.Key_Enter,
+            ):
                 if event.isAutoRepeat():
                     event.accept()
                     return True
                 if event.type() is QEvent.Type.KeyPress:
-                    if event.key() in (
-                        Qt.Key.Key_Space,
-                        Qt.Key.Key_Return,
-                        Qt.Key.Key_Enter,
-                    ):
-                        self.keyPressEvent(event)
-                        return True
-                elif event.type() is QEvent.Type.KeyRelease:
-                    if event.key() in (
-                        Qt.Key.Key_Space,
-                        Qt.Key.Key_Return,
-                        Qt.Key.Key_Enter,
-                    ):
-                        self.keyReleaseEvent(event)
-                        return True
+                    self.keyPressEvent(event)
+                    return True
+                if event.type() is QEvent.Type.KeyRelease:
+                    self.keyReleaseEvent(event)
+                    return True
         return False
 
     def closeEvent(self, event: QCloseEvent | None) -> None:
         self._feedback_timer.stop()
         self._runner_timer.stop()
+        self.experiment_runner_widget.stop_timers()
         self.stop_camera()
         if self._experiment_session is not None:
             self._experiment_session.close()

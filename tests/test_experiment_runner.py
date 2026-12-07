@@ -228,3 +228,306 @@ def test_full_participant_session_writes_exactly_48_official_rows_and_isolates_w
         warmup_rows = list(csv.DictReader(csv_file))
     assert len(warmup_rows) == 12
     assert {row["mechanism"] for row in warmup_rows} == {"M1", "M2", "M3"}
+
+
+def test_facilitator_hotkeys_f1_f2_f3_record_on_active_trial_without_changing_attempts(
+    tmp_path: Path,
+) -> None:
+    recognizer = TargetRecognizer()
+    session = _session(tmp_path, recognizer)
+    _begin_first_formal_target(session)
+    target = session.view.target_char
+
+    # Press F1 twice, F2 once, F3 twice during the active formal trial.
+    assert session.record_observer_flag("false_start") is True
+    assert session.record_observer_flag("false_start") is True
+    assert session.record_observer_flag("false_end") is True
+    assert session.record_facilitator_note("lighting flicker") is True
+    assert session.record_facilitator_note() is True
+
+    assert session.view.attempt_no == 1
+    assert session.view.rewrite_count == 0
+    assert session.view.obs_false_start == 2
+    assert session.view.obs_false_end == 1
+    assert session.view.obs_note_count == 2
+
+    session.on_committed_sample(_sample(), timestamp_s=6.0)
+    # Counters reset cleanly on the next trial.
+    assert session.view.obs_false_start == 0
+    assert session.view.obs_false_end == 0
+    assert session.view.obs_note_count == 0
+
+    session.close()
+    with (tmp_path / "official.csv").open(encoding="utf-8", newline="") as csv_file:
+        rows = list(csv.DictReader(csv_file))
+    assert len(rows) == 1
+    assert rows[0]["char_target"] == target
+    assert rows[0]["obs_false_start"] == "2"
+    assert rows[0]["obs_false_end"] == "1"
+    assert "lighting flicker" in rows[0]["notes"]
+    assert "technical_incident" in rows[0]["notes"]
+
+
+def test_full_p00_pilot_with_questionnaires_rest_countdown_and_skip_writes_three_clean_csvs(
+    tmp_path: Path,
+) -> None:
+    from airwriting.experiment.questionnaires import (
+        read_block_questionnaires,
+        read_session_summaries,
+    )
+
+    config = load_config(overrides={"experiment": {"rest_duration_s": 120.0}})
+    official_path = tmp_path / "official.csv"
+    block_q_path = tmp_path / "block_questionnaires.csv"
+    session_s_path = tmp_path / "session_summary.csv"
+
+    recognizer = TargetRecognizer()
+    session = RunnerSession(
+        config,
+        recognizer=recognizer,
+        official_writer=TelemetryCsvWriter(official_path),
+        block_questionnaires_path=block_q_path,
+        session_summary_path=session_s_path,
+    )
+    recognizer.session = session
+
+    # Cannot record F1/F2/F3 before a trial is active.
+    assert session.record_observer_flag("false_start") is False
+    assert session.record_facilitator_note("ignored") is False
+
+    view = session.start("P00", timestamp_s=0.0)
+    assert view.state is RunnerState.PRE_BLOCK
+    assert view.questionnaires_enabled is True
+    assert view.borg_pre_done is False
+
+    now = 0.0
+    for block_idx in range(1, 4):
+        assert session.view.state is RunnerState.PRE_BLOCK
+        assert session.view.block_index == block_idx
+
+        # Pre-block Borg CR10 is mandatory before starting the block.
+        pre_view = session.submit_pre_block_borg(float(block_idx))
+        assert pre_view.borg_pre_done is True
+
+        session.begin_block(timestamp_s=now)
+        assert session.view.state is RunnerState.WARM_UP
+
+        # 4 warm-up chars
+        for _ in range(4):
+            now += 1.0
+            session.on_committed_sample(_sample(), timestamp_s=now)
+        assert session.view.state is RunnerState.FORMAL_CODES
+
+        # 16 formal chars; trigger F1/F2/F3 on the very first formal trial of block 1.
+        for char_idx in range(16):
+            if block_idx == 1 and char_idx == 0:
+                assert session.record_observer_flag("false_start") is True
+                assert session.record_observer_flag("false_end") is True
+                assert session.record_facilitator_note("pilot check") is True
+            now += 1.0
+            session.on_committed_sample(_sample(), timestamp_s=now)
+
+        # Must enter POST_BLOCK for Borg Post + NASA-TLX.
+        assert session.view.state is RunnerState.POST_BLOCK
+        assert session.view.block_index == block_idx
+        if block_idx < 3:
+            assert session.view.rest_remaining_s == 120.0
+        else:
+            assert session.view.rest_remaining_s == 0.0
+
+        post_borg_view = session.submit_post_block_borg(float(block_idx + 2))
+        assert post_borg_view.borg_post_done is True
+
+        after_tlx = session.submit_post_block_nasa_tlx(
+            {
+                "mental": 30.0,
+                "physical": 40.0,
+                "temporal": 20.0,
+                "performance": 25.0,
+                "effort": 35.0,
+                "frustration": 15.0,
+            },
+            timestamp_s=now + 10.0,
+        )
+        now += 10.0
+
+        if block_idx == 1:
+            # 10s elapsed of 120s -> 110s remaining in REST_NEXT_BLOCK; test countdown tick.
+            assert after_tlx.state is RunnerState.REST_NEXT_BLOCK
+            assert abs(after_tlx.rest_remaining_s - 110.0) < 1e-6
+            now += 110.0
+            after_rest = session.tick(timestamp_s=now)
+            assert after_rest.state is RunnerState.PRE_BLOCK
+        elif block_idx == 2:
+            # Test facilitator skip_rest() advancing immediately to Block 3 PRE_BLOCK.
+            assert after_tlx.state is RunnerState.REST_NEXT_BLOCK
+            skipped = session.skip_rest()
+            assert skipped.state is RunnerState.PRE_BLOCK
+            assert skipped.rest_remaining_s == 0.0
+        else:
+            # Block 3 advances directly to END_SESSION for SUS + preference ranking.
+            assert after_tlx.state is RunnerState.END_SESSION
+
+    # Submit post-session SUS + preference ranking.
+    finished = session.submit_session_summary(
+        sus_answers=(4, 2, 5, 1, 4, 2, 5, 1, 4, 2),
+        rank_1st="M2",
+        rank_2nd="M3",
+        rank_3rd="M1",
+        comment="Pilot P00 smooth run",
+    )
+    assert finished.state is RunnerState.FINISHED
+
+    # Verify all 3 clean CSV files.
+    with official_path.open(encoding="utf-8", newline="") as csv_file:
+        telemetry_rows = list(csv.DictReader(csv_file))
+    assert len(telemetry_rows) == 48
+    assert tuple(telemetry_rows[0]) == TELEMETRY_CSV_COLUMNS
+    assert telemetry_rows[0]["obs_false_start"] == "1"
+    assert telemetry_rows[0]["obs_false_end"] == "1"
+    assert telemetry_rows[0]["notes"] == "pilot check"
+
+    block_rows = read_block_questionnaires(block_q_path)
+    assert len(block_rows) == 3
+    assert session.schedule is not None
+    assert [row.mechanism for row in block_rows] == list(session.schedule.mechanism_order)
+    assert [row.delta_borg for row in block_rows] == [2.0, 2.0, 2.0]
+
+    summary_rows = read_session_summaries(session_s_path)
+    assert len(summary_rows) == 1
+    assert summary_rows[0].participant_id == "P00"
+    assert summary_rows[0].rank_1st == "M2"
+    assert summary_rows[0].comment == "Pilot P00 smooth run"
+
+
+def test_runner_session_questionnaire_validation_atomicity_and_rest_edges(
+    tmp_path: Path,
+) -> None:
+    import pytest
+
+    from airwriting.experiment.questionnaires import read_block_questionnaires
+
+    config = load_config(overrides={"experiment": {"rest_duration_s": 120.0}})
+    official_path = tmp_path / "official.csv"
+    block_q_path = tmp_path / "block_questionnaires.csv"
+    session_s_path = tmp_path / "session_summary.csv"
+
+    # Constructor guards: paired paths & distinct output files.
+    with pytest.raises(ValueError, match="provided together"):
+        bad_writer = TelemetryCsvWriter(tmp_path / "bad1.csv")
+        try:
+            RunnerSession(
+                config,
+                recognizer=TargetRecognizer(),
+                official_writer=bad_writer,
+                block_questionnaires_path=block_q_path,
+            )
+        finally:
+            bad_writer.close()
+
+    with pytest.raises(ValueError, match="distinct files"):
+        bad_writer2 = TelemetryCsvWriter(official_path)
+        try:
+            RunnerSession(
+                config,
+                recognizer=TargetRecognizer(),
+                official_writer=bad_writer2,
+                block_questionnaires_path=official_path,
+                session_summary_path=session_s_path,
+            )
+        finally:
+            bad_writer2.close()
+
+    recognizer = TargetRecognizer()
+    session = RunnerSession(
+        config,
+        recognizer=recognizer,
+        official_writer=TelemetryCsvWriter(official_path),
+        block_questionnaires_path=block_q_path,
+        session_summary_path=session_s_path,
+    )
+    recognizer.session = session
+    session.start("P00", timestamp_s=0.0)
+
+    # Cannot begin block before pre-block Borg CR10.
+    with pytest.raises(RuntimeError, match="pre-block Borg"):
+        session.begin_block(timestamp_s=0.0)
+
+    valid_tlx = {
+        "mental": 20.0,
+        "physical": 30.0,
+        "temporal": 10.0,
+        "performance": 25.0,
+        "effort": 35.0,
+        "frustration": 15.0,
+    }
+
+    now = 0.0
+    try:
+        # Block 1: POST_BLOCK guards, NASA-TLX validation, atomicity, and skip during POST_BLOCK.
+        session.submit_pre_block_borg(1.0)
+        session.begin_block(timestamp_s=now)
+        for _ in range(20):
+            now += 1.0
+            session.on_committed_sample(_sample(), timestamp_s=now)
+        assert session.view.state is RunnerState.POST_BLOCK
+
+        with pytest.raises(RuntimeError, match="Borg CR10 must be recorded"):
+            session.submit_post_block_nasa_tlx(valid_tlx, timestamp_s=now)
+
+        session.submit_post_block_borg(3.0)
+
+        # Missing & extra NASA-TLX keys fail via #40 validator without writing CSV.
+        with pytest.raises(ValueError, match="subscales"):
+            session.submit_post_block_nasa_tlx({"mental": 10.0}, timestamp_s=now)
+        with pytest.raises(ValueError, match="subscales"):
+            session.submit_post_block_nasa_tlx({**valid_tlx, "extra": 5.0}, timestamp_s=now)
+        assert not block_q_path.exists()
+        assert session.view.state is RunnerState.POST_BLOCK
+
+        # Invalid timestamp_s fails atomically without writing CSV or advancing block_index.
+        with pytest.raises(ValueError, match="timestamp_s"):
+            session.submit_post_block_nasa_tlx(valid_tlx, timestamp_s=-5.0)
+        assert not block_q_path.exists()
+        assert session.view.state is RunnerState.POST_BLOCK
+        assert session.view.block_index == 1
+
+        # Facilitator skips rest during POST_BLOCK -> jumps straight to Block 2 PRE_BLOCK.
+        skipped_view = session.skip_rest()
+        assert skipped_view.state is RunnerState.POST_BLOCK
+        assert skipped_view.rest_remaining_s == 0.0
+        after_b1 = session.submit_post_block_nasa_tlx(valid_tlx, timestamp_s=now + 5.0)
+        assert after_b1.state is RunnerState.PRE_BLOCK
+        assert after_b1.block_index == 2
+        assert len(read_block_questionnaires(block_q_path)) == 1
+
+        # Block 2: rest expires naturally during POST_BLOCK via tick() -> Block 3 PRE_BLOCK.
+        session.submit_pre_block_borg(2.0)
+        session.begin_block(timestamp_s=now + 10.0)
+        now += 10.0
+        for _ in range(20):
+            now += 1.0
+            session.on_committed_sample(_sample(), timestamp_s=now)
+        assert session.view.state is RunnerState.POST_BLOCK
+        ticked_post = session.tick(timestamp_s=now + 125.0)
+        assert ticked_post.state is RunnerState.POST_BLOCK
+        assert ticked_post.rest_remaining_s == 0.0
+        session.submit_post_block_borg(4.0)
+        after_b2 = session.submit_post_block_nasa_tlx(valid_tlx, timestamp_s=now + 125.0)
+        assert after_b2.state is RunnerState.PRE_BLOCK
+        assert after_b2.block_index == 3
+
+        # Block 3: skip_rest() is a clean no-op when there is no inter-block rest timer.
+        now += 130.0
+        session.submit_pre_block_borg(2.0)
+        session.begin_block(timestamp_s=now)
+        for _ in range(20):
+            now += 1.0
+            session.on_committed_sample(_sample(), timestamp_s=now)
+        assert session.view.state is RunnerState.POST_BLOCK
+        msg_before = session.view.message
+        no_op_skip = session.skip_rest()
+        assert no_op_skip.state is RunnerState.POST_BLOCK
+        assert no_op_skip.message == msg_before
+    finally:
+        session.close()

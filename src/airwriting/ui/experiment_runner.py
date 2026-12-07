@@ -1,47 +1,246 @@
-"""Qt presentation for the pure-Python scheduled experiment session."""
+"""Qt presentation for scheduled experiments, facilitator hotkeys, rest countdown, and forms."""
 
 from __future__ import annotations
 
-from typing import Any, cast
+import math
+from typing import Any, Literal, cast
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QKeyEvent
-from PyQt6.QtWidgets import QFormLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QCloseEvent, QKeyEvent
+from PyQt6.QtWidgets import (
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
-from airwriting.experiment.runner_session import RunnerSession, RunnerState, RunnerViewState
+from airwriting.experiment.runner_session import (
+    DEFAULT_FACILITATOR_NOTE,
+    RunnerSession,
+    RunnerState,
+    RunnerViewState,
+)
+from airwriting.ui.questionnaire_forms import (
+    BorgFormWidget,
+    NasaTlxFormWidget,
+    SusRankingFormWidget,
+    SusRankingSubmission,
+)
+
+
+def format_countdown_mmss(seconds: float) -> str:
+    """Format remaining rest seconds as ``MM:SS`` (ceiling to whole seconds when > 0)."""
+    remaining = max(0, math.ceil(seconds)) if seconds > 0.0 else 0
+    minutes, secs = divmod(remaining, 60)
+    return f"{minutes:02d}:{secs:02d}"
+
+
+_FACILITATOR_IDLE_STYLE = (
+    "QFrame { background-color: #0f172a; border: 1px solid #334155; "
+    "border-radius: 4px; padding: 4px; } "
+    "QLabel { color: #94a3b8; font-size: 11px; }"
+)
+_FACILITATOR_FLASH_STYLE = (
+    "QFrame { background-color: #0f2922; border: 1px solid #10b981; "
+    "border-radius: 4px; padding: 4px; } "
+    "QLabel { color: #6ee7b7; font-size: 11px; font-weight: bold; }"
+)
 
 
 class ExperimentRunnerWidget(QWidget):
-    """Display target and progress while forwarding keyboard actions to MainWindow."""
+    """Display scheduled trials, facilitator F1/F2/F3 controls, rest timer, and #40 forms."""
 
     state_changed = pyqtSignal(object, arguments=["state"])
     backspace_requested = pyqtSignal(arguments=[])
     rewrite_requested = pyqtSignal(arguments=[])
+    facilitator_false_start_requested = pyqtSignal(arguments=[])
+    facilitator_false_end_requested = pyqtSignal(arguments=[])
+    facilitator_note_requested = pyqtSignal(str, arguments=["note"])
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(cast(Any, parent))
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._session: RunnerSession | None = None
+        self._last_rendered_state: RunnerState | None = None
+        self._last_rendered_block_index: int = 0
+        self._last_flash_text: str = ""
 
+        # Shared session status header
         self.participant_input = QLineEdit("P00", self)
         self.participant_input.setObjectName("experimentParticipantId")
         self.participant_label = QLabel("P00", self)
         self.mechanism_label = QLabel("—", self)
         self.phase_label = QLabel("Setup", self)
+        self.block_progress_label = QLabel("—", self)
+        self.message_label = QLabel("Enter a participant ID to begin.", self)
+        self.message_label.setWordWrap(True)
+
+        # Page 0: Setup / Pre-block ready / Warm-up / Formal trial view
         self.target_label = QLabel("—", self)
         self.target_label.setObjectName("experimentTargetCharacter")
         self.target_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.target_label.setStyleSheet("font-size: 72px; font-weight: bold;")
         self.code_progress_label = QLabel("—", self)
         self.attempt_label = QLabel("—", self)
-        self.block_progress_label = QLabel("—", self)
-        self.message_label = QLabel("Enter a participant ID to begin.", self)
-        self.message_label.setWordWrap(True)
 
         self.start_button = QPushButton("Start participant", self)
         self.begin_block_button = QPushButton("Begin block", self)
         self.start_button.clicked.connect(self._start_session)
         self.begin_block_button.clicked.connect(self._begin_block)
+        self.begin_block_button.setEnabled(False)
+
+        # Discreet facilitator corner controls (F1/F2/F3, non-modal & silent)
+        self.facilitator_bar = QFrame(self)
+        self.facilitator_bar.setFrameShape(QFrame.Shape.StyledPanel)
+        self.facilitator_bar.setStyleSheet(_FACILITATOR_IDLE_STYLE)
+        self.facilitator_indicator_label = QLabel(
+            "ĐPV [F1 FS: 0 | F2 FE: 0 | F3 Note: 0]",
+            self.facilitator_bar,
+        )
+        self.facilitator_indicator_label.setWordWrap(True)
+        self.facilitator_note_input = QLineEdit(self.facilitator_bar)
+        self.facilitator_note_input.setPlaceholderText("Ghi chú sự cố (F3)...")
+        self.facilitator_note_button = QPushButton("F3", self.facilitator_bar)
+        self.facilitator_note_button.setMaximumWidth(40)
+        self.facilitator_note_button.clicked.connect(lambda: self.trigger_facilitator_note())
+
+        fac_layout = QVBoxLayout(self.facilitator_bar)
+        fac_layout.setContentsMargins(6, 4, 6, 4)
+        fac_layout.setSpacing(4)
+        fac_layout.addWidget(self.facilitator_indicator_label)
+        fac_note_row = QHBoxLayout()
+        fac_note_row.setContentsMargins(0, 0, 0, 0)
+        fac_note_row.setSpacing(4)
+        fac_note_row.addWidget(self.facilitator_note_input, stretch=1)
+        fac_note_row.addWidget(self.facilitator_note_button)
+        fac_layout.addLayout(fac_note_row)
+
+        self._indicator_timer = QTimer(self)
+        self._indicator_timer.setSingleShot(True)
+        self._indicator_timer.timeout.connect(self._clear_facilitator_flash)
+
+        self._trial_page = QWidget(self)
+        trial_layout = QVBoxLayout(self._trial_page)
+        trial_layout.setContentsMargins(0, 0, 0, 0)
+        trial_layout.setSpacing(6)
+        trial_layout.addWidget(self.target_label)
+        trial_layout.addWidget(self.code_progress_label)
+        trial_layout.addWidget(self.attempt_label)
+        trial_layout.addWidget(self.start_button)
+        trial_layout.addWidget(self.begin_block_button)
+        trial_layout.addWidget(self.facilitator_bar)
+        trial_layout.addStretch(1)
+
+        # Page 1: PRE_BLOCK Borg CR10 form (#40)
+        self._pre_borg_page = QWidget(self)
+        self.pre_borg_form = BorgFormWidget(
+            self._pre_borg_page,
+            title="Borg CR10 — Trước block",
+            prompt="Chọn mức độ mỏi tay hiện tại trước khi bắt đầu cơ chế này:",
+        )
+        self.pre_borg_form.submitted.connect(self._on_pre_borg_submitted)
+        pre_borg_layout = QVBoxLayout(self._pre_borg_page)
+        pre_borg_layout.setContentsMargins(0, 0, 0, 0)
+        pre_borg_layout.addWidget(self.pre_borg_form)
+        pre_borg_layout.addStretch(1)
+
+        # Page 2: POST_BLOCK / REST_NEXT_BLOCK (countdown + inline skip confirm + Borg/NASA-TLX)
+        self._post_block_page = QWidget(self)
+        self.rest_banner = QFrame(self._post_block_page)
+        self.rest_banner.setFrameShape(QFrame.Shape.StyledPanel)
+        self.rest_banner.setStyleSheet(
+            "QFrame { background-color: #1e293b; border: 1px solid #38bdf8; "
+            "border-radius: 6px; padding: 6px; } "
+            "QLabel { color: #e0f2fe; font-weight: bold; }"
+        )
+        self.rest_countdown_label = QLabel("Nghỉ giữa block: 02:00", self.rest_banner)
+        self.skip_rest_button = QPushButton("Bỏ qua nghỉ (Điều phối viên)", self.rest_banner)
+        self.skip_rest_button.clicked.connect(self._request_skip_rest_confirmation)
+
+        self.skip_confirm_bar = QWidget(self.rest_banner)
+        self.skip_confirm_label = QLabel(
+            "Xác nhận điều phối viên muốn bỏ qua thời gian nghỉ?",
+            self.skip_confirm_bar,
+        )
+        self.skip_confirm_label.setWordWrap(True)
+        self.confirm_skip_rest_button = QPushButton("Xác nhận bỏ qua", self.skip_confirm_bar)
+        self.cancel_skip_rest_button = QPushButton("Hủy", self.skip_confirm_bar)
+        self.confirm_skip_rest_button.clicked.connect(self._confirm_skip_rest)
+        self.cancel_skip_rest_button.clicked.connect(self._cancel_skip_rest)
+        skip_confirm_layout = QVBoxLayout(self.skip_confirm_bar)
+        skip_confirm_layout.setContentsMargins(0, 4, 0, 0)
+        skip_confirm_layout.setSpacing(4)
+        skip_confirm_layout.addWidget(self.skip_confirm_label)
+        skip_confirm_btns = QHBoxLayout()
+        skip_confirm_btns.setContentsMargins(0, 0, 0, 0)
+        skip_confirm_btns.addWidget(self.confirm_skip_rest_button)
+        skip_confirm_btns.addWidget(self.cancel_skip_rest_button)
+        skip_confirm_layout.addLayout(skip_confirm_btns)
+        self.skip_confirm_bar.setVisible(False)
+
+        rest_banner_layout = QVBoxLayout(self.rest_banner)
+        rest_banner_layout.setContentsMargins(6, 6, 6, 6)
+        rest_banner_layout.setSpacing(6)
+        rest_banner_layout.addWidget(self.rest_countdown_label)
+        rest_banner_layout.addWidget(self.skip_rest_button)
+        rest_banner_layout.addWidget(self.skip_confirm_bar)
+
+        self._post_form_stack = QStackedWidget(self._post_block_page)
+        self.post_borg_form = BorgFormWidget(
+            self._post_form_stack,
+            title="Borg CR10 — Sau block",
+            prompt="Chọn mức độ mỏi tay ngay sau khi hoàn tất block này:",
+        )
+        self.post_borg_form.submitted.connect(self._on_post_borg_submitted)
+
+        self.nasa_tlx_form = NasaTlxFormWidget(self._post_form_stack)
+        self.nasa_tlx_form.submitted.connect(self._on_nasa_tlx_submitted)
+
+        self._rest_only_label = QLabel(
+            "Đã lưu Borg & NASA-TLX. Vui lòng nghỉ tay đến khi hết đồng hồ đếm ngược.",
+            self._post_form_stack,
+        )
+        self._rest_only_label.setWordWrap(True)
+
+        self._post_form_stack.addWidget(self.post_borg_form)
+        self._post_form_stack.addWidget(self.nasa_tlx_form)
+        self._post_form_stack.addWidget(self._rest_only_label)
+
+        post_block_layout = QVBoxLayout(self._post_block_page)
+        post_block_layout.setContentsMargins(0, 0, 0, 0)
+        post_block_layout.setSpacing(8)
+        post_block_layout.addWidget(self.rest_banner)
+        post_block_layout.addWidget(self._post_form_stack)
+        post_block_layout.addStretch(1)
+
+        # Page 3: END_SESSION SUS + Preference Ranking (#40)
+        self._end_session_page = QWidget(self)
+        self.sus_ranking_form = SusRankingFormWidget(self._end_session_page)
+        self.sus_ranking_form.submitted.connect(self._on_sus_submitted)
+        end_session_layout = QVBoxLayout(self._end_session_page)
+        end_session_layout.setContentsMargins(0, 0, 0, 0)
+        end_session_layout.addWidget(self.sus_ranking_form)
+
+        # Page 4: FINISHED summary
+        self._finished_page = QWidget(self)
+        self.finished_summary_label = QLabel("Hoàn tất phiên thực nghiệm.", self._finished_page)
+        self.finished_summary_label.setWordWrap(True)
+        finished_layout = QVBoxLayout(self._finished_page)
+        finished_layout.setContentsMargins(0, 0, 0, 0)
+        finished_layout.addWidget(self.finished_summary_label)
+        finished_layout.addStretch(1)
+
+        self._phase_stack = QStackedWidget(self)
+        self._phase_stack.addWidget(self._trial_page)
+        self._phase_stack.addWidget(self._pre_borg_page)
+        self._phase_stack.addWidget(self._post_block_page)
+        self._phase_stack.addWidget(self._end_session_page)
+        self._phase_stack.addWidget(self._finished_page)
 
         form = QFormLayout()
         form.addRow("Participant", self.participant_input)
@@ -49,28 +248,93 @@ class ExperimentRunnerWidget(QWidget):
         form.addRow("Phase", self.phase_label)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
-        layout.addWidget(self.target_label)
-        layout.addWidget(self.code_progress_label)
-        layout.addWidget(self.attempt_label)
         layout.addWidget(self.block_progress_label)
         layout.addWidget(self.message_label)
-        layout.addWidget(self.start_button)
-        layout.addWidget(self.begin_block_button)
-        layout.addStretch(1)
-        self.begin_block_button.setEnabled(False)
+        layout.addWidget(self._phase_stack, stretch=1)
 
     @property
     def session(self) -> RunnerSession | None:
         return self._session
 
+    def stop_timers(self) -> None:
+        """Stop transient facilitator timers and restore idle corner bar styling."""
+        self._indicator_timer.stop()
+        self._last_flash_text = ""
+        self.facilitator_bar.setStyleSheet(_FACILITATOR_IDLE_STYLE)
+
     def set_session(self, session: RunnerSession | None) -> None:
         """Attach a prepared session and render its current state."""
+        self.stop_timers()
         self._session = session
+        self._last_rendered_state = None
+        self._last_rendered_block_index = 0
+        self.pre_borg_form.reset()
+        self.post_borg_form.reset()
+        self.nasa_tlx_form.reset()
+        self.sus_ranking_form.reset()
+        self.skip_confirm_bar.setVisible(False)
+        self.facilitator_note_input.clear()
         self.start_button.setEnabled(session is not None and session.state is RunnerState.SETUP)
         self._render(session.view if session is not None else None)
 
     def set_view_state(self, state: RunnerViewState) -> None:
         self._render(state)
+
+    def trigger_facilitator_flag(self, flag: Literal["false_start", "false_end"]) -> bool:
+        """Record facilitator F1/F2 observation on the active trial with subtle corner flash."""
+        if self._session is None:
+            return False
+        recorded = self._session.record_observer_flag(flag)
+        if not recorded:
+            return False
+        tag = "F1 (FS)" if flag == "false_start" else "F2 (FE)"
+        self._flash_facilitator(f"Đã ghi {tag}")
+        self._render(self._session.view)
+        if flag == "false_start":
+            self.facilitator_false_start_requested.emit()
+        else:
+            self.facilitator_false_end_requested.emit()
+        return True
+
+    def trigger_facilitator_note(self, note: str | None = None) -> bool:
+        """Record facilitator F3 technical note on the active trial without modal interruption."""
+        if self._session is None:
+            return False
+        raw_note = self.facilitator_note_input.text() if note is None else note
+        recorded = self._session.record_facilitator_note(raw_note)
+        if not recorded:
+            return False
+        resolved = raw_note.strip() or DEFAULT_FACILITATOR_NOTE
+        if note is None:
+            self.facilitator_note_input.clear()
+            if self.facilitator_note_input.hasFocus():
+                self.facilitator_note_input.clearFocus()
+        self._flash_facilitator("Đã ghi F3 (Note)")
+        self._render(self._session.view)
+        self.facilitator_note_requested.emit(resolved)
+        return True
+
+    def _flash_facilitator(self, tag: str) -> None:
+        self._last_flash_text = tag
+        self.facilitator_bar.setStyleSheet(_FACILITATOR_FLASH_STYLE)
+        self._indicator_timer.start(800)
+
+    def _clear_facilitator_flash(self) -> None:
+        self._last_flash_text = ""
+        self.facilitator_bar.setStyleSheet(_FACILITATOR_IDLE_STYLE)
+        if self._session is not None:
+            self._update_facilitator_label(self._session.view)
+
+    def _update_facilitator_label(self, state: RunnerViewState) -> None:
+        base = (
+            f"ĐPV [F1 FS: {state.obs_false_start} | "
+            f"F2 FE: {state.obs_false_end} | "
+            f"F3 Note: {state.obs_note_count}]"
+        )
+        if self._last_flash_text:
+            self.facilitator_indicator_label.setText(f"{base} · {self._last_flash_text}")
+        else:
+            self.facilitator_indicator_label.setText(base)
 
     def _start_session(self) -> None:
         if self._session is None:
@@ -94,13 +358,95 @@ class ExperimentRunnerWidget(QWidget):
         self._render(state)
         self.state_changed.emit(state)
 
+    def _on_pre_borg_submitted(self, score: float) -> None:
+        if self._session is None:
+            return
+        try:
+            state = self._session.submit_pre_block_borg(score)
+        except (ValueError, RuntimeError) as exc:
+            self.message_label.setText(str(exc))
+            return
+        self._render(state)
+        self.state_changed.emit(state)
+
+    def _on_post_borg_submitted(self, score: float) -> None:
+        if self._session is None:
+            return
+        try:
+            state = self._session.submit_post_block_borg(score)
+        except (ValueError, RuntimeError) as exc:
+            self.message_label.setText(str(exc))
+            return
+        self._render(state)
+        self.state_changed.emit(state)
+
+    def _on_nasa_tlx_submitted(self, subscales: dict[str, float]) -> None:
+        if self._session is None:
+            return
+        try:
+            state = self._session.submit_post_block_nasa_tlx(subscales)
+        except (ValueError, RuntimeError) as exc:
+            self.message_label.setText(str(exc))
+            return
+        self._render(state)
+        self.state_changed.emit(state)
+
+    def _on_sus_submitted(self, payload: object) -> None:
+        if self._session is None or not isinstance(payload, SusRankingSubmission):
+            return
+        try:
+            state = self._session.submit_session_summary(
+                sus_answers=payload.sus_answers,
+                rank_1st=payload.rank_1st,
+                rank_2nd=payload.rank_2nd,
+                rank_3rd=payload.rank_3rd,
+                comment=payload.comment,
+            )
+        except (ValueError, RuntimeError) as exc:
+            self.message_label.setText(str(exc))
+            return
+        self._render(state)
+        self.state_changed.emit(state)
+
+    def _request_skip_rest_confirmation(self) -> None:
+        self.skip_confirm_bar.setVisible(True)
+
+    def _cancel_skip_rest(self) -> None:
+        self.skip_confirm_bar.setVisible(False)
+
+    def _confirm_skip_rest(self) -> None:
+        self.skip_confirm_bar.setVisible(False)
+        if self._session is None:
+            return
+        state = self._session.skip_rest()
+        self._render(state)
+        self.state_changed.emit(state)
+
     def _render(self, state: RunnerViewState | None) -> None:
         if state is None:
             self.start_button.setEnabled(False)
             self.begin_block_button.setEnabled(False)
+            self._phase_stack.setCurrentWidget(self._trial_page)
             return
+
+        state_changed = (
+            state.state is not self._last_rendered_state
+            or state.block_index != self._last_rendered_block_index
+        )
+        if state_changed:
+            self.skip_confirm_bar.setVisible(False)
+            if state.state is RunnerState.PRE_BLOCK and not state.borg_pre_done:
+                self.pre_borg_form.reset()
+            elif state.state is RunnerState.POST_BLOCK and not state.borg_post_done:
+                self.post_borg_form.reset()
+                self.nasa_tlx_form.reset()
+            elif state.state is RunnerState.END_SESSION:
+                self.sus_ranking_form.reset()
+        self._last_rendered_state = state.state
+        self._last_rendered_block_index = state.block_index
+
         self.participant_label.setText(state.participant_id or "—")
-        if state.participant_id:
+        if state.participant_id and state.state is not RunnerState.SETUP:
             self.participant_input.setText(state.participant_id)
         self.mechanism_label.setText(state.mechanism or "—")
         self.phase_label.setText(state.state.value.replace("_", " ").title())
@@ -122,8 +468,58 @@ class ExperimentRunnerWidget(QWidget):
         )
         self.message_label.setText(state.message or " ")
         self.start_button.setEnabled(state.state is RunnerState.SETUP and self._session is not None)
-        self.begin_block_button.setEnabled(state.state is RunnerState.PRE_BLOCK)
+        can_begin_block = state.state is RunnerState.PRE_BLOCK and (
+            not state.questionnaires_enabled or state.borg_pre_done
+        )
+        self.begin_block_button.setEnabled(can_begin_block)
         self.participant_input.setEnabled(state.state is RunnerState.SETUP)
+        self._update_facilitator_label(state)
+
+        # Select active phase page cleanly
+        if state.state is RunnerState.PRE_BLOCK and state.questionnaires_enabled:
+            if not state.borg_pre_done:
+                self._phase_stack.setCurrentWidget(self._pre_borg_page)
+            else:
+                self._phase_stack.setCurrentWidget(self._trial_page)
+        elif state.state in (RunnerState.POST_BLOCK, RunnerState.REST_NEXT_BLOCK):
+            show_rest = state.rest_remaining_s > 0.0 or state.state is RunnerState.REST_NEXT_BLOCK
+            self.rest_banner.setVisible(show_rest)
+            self.rest_countdown_label.setText(
+                f"Nghỉ giữa block: {format_countdown_mmss(state.rest_remaining_s)}"
+            )
+            if not show_rest:
+                self.skip_confirm_bar.setVisible(False)
+            if state.state is RunnerState.POST_BLOCK:
+                if not state.borg_post_done:
+                    self._post_form_stack.setCurrentWidget(self.post_borg_form)
+                else:
+                    self._post_form_stack.setCurrentWidget(self.nasa_tlx_form)
+            else:
+                self._rest_only_label.setText(
+                    "Đã lưu Borg & NASA-TLX. Vui lòng nghỉ tay đến khi hết đồng hồ đếm ngược."
+                    if state.questionnaires_enabled
+                    else "Vui lòng nghỉ tay đến khi hết đồng hồ đếm ngược."
+                )
+                self._post_form_stack.setCurrentWidget(self._rest_only_label)
+            self._phase_stack.setCurrentWidget(self._post_block_page)
+        elif state.state is RunnerState.END_SESSION:
+            self._phase_stack.setCurrentWidget(self._end_session_page)
+        elif state.state is RunnerState.FINISHED:
+            summary_lines = [f"Hoàn tất phiên thực nghiệm cho {state.participant_id or '—'}."]
+            if self._session is not None:
+                summary_lines.append(f"Telemetry CSV: {self._session.official_csv_path.name}")
+                if self._session.block_questionnaires_path is not None:
+                    summary_lines.append(
+                        f"Block questionnaires: {self._session.block_questionnaires_path.name}"
+                    )
+                if self._session.session_summary_path is not None:
+                    summary_lines.append(
+                        f"Session summary: {self._session.session_summary_path.name}"
+                    )
+            self.finished_summary_label.setText("\n".join(summary_lines))
+            self._phase_stack.setCurrentWidget(self._finished_page)
+        else:
+            self._phase_stack.setCurrentWidget(self._trial_page)
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
         if event is None:
@@ -132,12 +528,29 @@ class ExperimentRunnerWidget(QWidget):
         if event.isAutoRepeat():
             event.accept()
             return
-        if event.key() == Qt.Key.Key_Backspace:
+        key = event.key()
+        if key == Qt.Key.Key_F1:
+            self.trigger_facilitator_flag("false_start")
+            event.accept()
+            return
+        if key == Qt.Key.Key_F2:
+            self.trigger_facilitator_flag("false_end")
+            event.accept()
+            return
+        if key == Qt.Key.Key_F3:
+            self.trigger_facilitator_note()
+            event.accept()
+            return
+        if key == Qt.Key.Key_Backspace:
             self.backspace_requested.emit()
             event.accept()
             return
-        if event.key() == Qt.Key.Key_R:
+        if key == Qt.Key.Key_R:
             self.rewrite_requested.emit()
             event.accept()
             return
         super().keyPressEvent(event)
+
+    def closeEvent(self, event: QCloseEvent | None) -> None:
+        self.stop_timers()
+        super().closeEvent(event)
