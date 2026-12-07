@@ -368,3 +368,70 @@ def test_predict_top_k_pruning_matches_brute_force_exact_results() -> None:
             assert [p.confidence for p in actual] == pytest.approx(
                 [p.confidence for p in expected], abs=1e-9
             )
+
+
+def test_preprocess_aspect_ratio_filters_micro_speck_and_prevents_one_collapse() -> None:
+    """Reproduce 16:9 horizontal squash + stray micro-dot causing 'H' to collapse onto '1'."""
+    from airwriting.recognition import load_starter_templates, preprocess_sample_for_recognition
+
+    # 3-stroke 'H' squashed by 16:9 ROI plus a stray top-right micro-dot (as seen in live M2)
+    squashed_h_with_speck = _make_sample(
+        "0",
+        [
+            [(0.78, 0.25), (0.785, 0.254)],  # stray micro-speck (~0.009 length)
+            [(0.44, 0.42), (0.44, 0.72)],  # left vertical leg (narrow in ROI x)
+            [(0.44, 0.56), (0.54, 0.56)],  # crossbar (appears narrow before 16:9 correction)
+            [(0.54, 0.42), (0.54, 0.72)],  # right vertical leg
+        ],
+    )
+
+    cleaned = preprocess_sample_for_recognition(
+        squashed_h_with_speck,
+        roi_aspect_ratio=16.0 / 9.0,
+    )
+    assert cleaned.num_strokes == 3  # stray micro-speck filtered out
+    all_xs = [pt.x for s in cleaned.strokes for pt in s.points]
+    all_ys = [pt.y for s in cleaned.strokes for pt in s.points]
+    # Physical width should be comparable to height once 16:9 ratio (~0.10*1.78 vs 0.30) is restored
+    width = max(all_xs) - min(all_xs)
+    height = max(all_ys) - min(all_ys)
+    assert width > 0.4 * height
+
+    recognizer = DollarPRecognizer(
+        load_starter_templates(),
+        aspect_weight=0.35,
+        calibrated_confidence=True,
+        filter_micro_strokes=True,
+    )
+    preds = recognizer.predict_top_k(cleaned, k=3)
+    assert preds[0].label == "H"
+    assert preds[0].confidence > 70.0
+
+
+def test_calibrated_confidence_and_aspect_penalty_separate_exact_from_mismatch() -> None:
+    templates = [_make_sample(lbl, coords) for lbl, coords in _BASE_PATTERNS.items()]
+    templates.append(_make_sample("1", [[(0.50, 0.16), (0.50, 0.84)]]))
+    recognizer = DollarPRecognizer(
+        templates,
+        aspect_weight=0.35,
+        calibrated_confidence=True,
+        filter_micro_strokes=True,
+    )
+
+    exact_preds = recognizer.predict_top_k(_make_sample("H", _BASE_PATTERNS["H"]), k=3)
+    assert exact_preds[0].label == "H"
+    assert exact_preds[0].confidence == pytest.approx(100.0)
+    assert exact_preds[1].confidence < 70.0  # runner-up drops well below 70% threshold
+
+    # Vertical line must NOT beat wide 3-stroke 'H' when aspect_weight is enabled
+    squashed_bar = _make_sample("1", [[(0.50, 0.20), (0.50, 0.80)]])
+    bar_preds = recognizer.predict_top_k(squashed_bar, k=3)
+    assert bar_preds[0].label == "1"
+
+    # Scribble / unrecognizable shape produces confidence < 70% instead of fake ~90%
+    weird_zigzag = _make_sample(
+        "C",
+        [[(0.2, 0.2), (0.8, 0.25), (0.25, 0.5), (0.8, 0.55), (0.2, 0.8), (0.8, 0.85)]],
+    )
+    weird_preds = recognizer.predict_top_k(weird_zigzag, k=3)
+    assert weird_preds[0].confidence < 70.0

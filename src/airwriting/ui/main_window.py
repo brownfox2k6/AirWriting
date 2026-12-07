@@ -47,6 +47,7 @@ from airwriting.interaction.state_machine import (
     InteractionState,
 )
 from airwriting.recognition.base import Prediction, Recognizer
+from airwriting.recognition.dollar_p import preprocess_sample_for_recognition
 from airwriting.recognition.factory import create_recognizer
 from airwriting.ui.camera_view import CameraViewWidget
 from airwriting.ui.data_collector import DataCollectorWidget
@@ -769,11 +770,21 @@ class MainWindow(QMainWindow):
                 self.xai_panel.clear()
             self._show_feedback(f"Đã chọn Top-{rank_index + 1}: {chosen.label}")
 
+    def _live_roi_aspect_ratio(self) -> float:
+        roi = self._config.roi
+        roi_w = max(1e-6, roi.x_max - roi.x_min)
+        roi_h = max(1e-6, roi.y_max - roi.y_min)
+        return self._frame_aspect_ratio * (roi_w / roi_h)
+
     def _recognize_committed_sample(self, sample: CharacterSample) -> list[Prediction]:
         recognizer = self._ensure_recognizer()
         if recognizer is None:
             return []
-        predictions = recognizer.predict_top_k(sample, k=self._config.recognition.top_k)
+        cleaned_sample = preprocess_sample_for_recognition(
+            sample,
+            roi_aspect_ratio=self._live_roi_aspect_ratio(),
+        )
+        predictions = recognizer.predict_top_k(cleaned_sample, k=self._config.recognition.top_k)
         if not predictions:
             return []
 
@@ -786,7 +797,7 @@ class MainWindow(QMainWindow):
 
         try:
             self.xai_panel.set_comparison(
-                sample,
+                cleaned_sample,
                 predictions[0].label,
                 confidence=predictions[0].confidence,
             )

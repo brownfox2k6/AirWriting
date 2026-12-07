@@ -2226,6 +2226,50 @@ def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawe
         qt_app.processEvents()
 
 
+def test_main_window_corrects_widescreen_roi_aspect_and_stray_speck_for_live_dollar_p(
+    qt_app: QCoreApplication,
+) -> None:
+    """16:9 webcam squash + stray micro-speck in Demo Mode recognizes 'H' accurately via $P."""
+    from airwriting.core.trajectory import CharacterSample, Stroke, TrajectoryPoint
+
+    window = MainWindow(load_config(), auto_start=False)
+    try:
+        wide_frame = QImage(1280, 720, QImage.Format.Format_RGB888)
+        wide_frame.fill(0)
+        window._on_frame_ready(wide_frame, 30.0)
+
+        # Narrow 16:9 ROI H (dx=0.10, dy=0.32 -> physical ~0.18 x 0.32) + stray corner micro-dot
+        raw_h = CharacterSample(
+            label="0",
+            writer_id="live",
+            mechanism="M2_gesture",
+            roi_size=(1, 1),
+            strokes=(
+                Stroke(
+                    points=(TrajectoryPoint(0.76, 0.22, 0.0), TrajectoryPoint(0.764, 0.223, 0.02))
+                ),
+                Stroke(
+                    points=(TrajectoryPoint(0.44, 0.40, 0.20), TrajectoryPoint(0.44, 0.72, 0.40))
+                ),
+                Stroke(
+                    points=(TrajectoryPoint(0.44, 0.56, 0.60), TrajectoryPoint(0.54, 0.56, 0.80))
+                ),
+                Stroke(
+                    points=(TrajectoryPoint(0.54, 0.40, 1.00), TrajectoryPoint(0.54, 0.72, 1.20))
+                ),
+            ),
+        )
+        preds = window._recognize_committed_sample(raw_h)
+        assert preds
+        assert preds[0].label == "H"
+        assert window.output_text == "H"
+        assert window.xai_panel.user_sample is not None
+        assert window.xai_panel.user_sample.num_strokes == 3
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
 def test_experiment_runner_widget_facilitator_hotkeys_rest_skip_and_questionnaire_forms(
     qt_app: QCoreApplication,
     tmp_path: Path,

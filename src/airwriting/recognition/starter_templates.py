@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from pathlib import Path
 
 from airwriting.config import AppConfig, load_config
 from airwriting.core.trajectory import (
     CharacterSample,
     Stroke,
     TrajectoryPoint,
+    TrajectoryValidationError,
+    load_sample,
     validate_sample,
 )
 from airwriting.recognition.renderer import build_default_36_samples
@@ -37,6 +40,216 @@ _CUSTOM_STROKE_PATHS: dict[tuple[str, int], tuple[tuple[tuple[float, float], ...
             (0.50, 0.66),
         ),
         ((0.48, 0.76), (0.52, 0.76), (0.52, 0.80), (0.48, 0.80), (0.48, 0.76)),
+    ),
+}
+
+# Curated multi-style handwriting variants for live $P recognition accuracy without
+# breaking the single canonical template per label returned by load_starter_templates().
+_HANDWRITING_VARIANTS: dict[str, tuple[tuple[tuple[tuple[float, float], ...], ...], ...]] = {
+    "0": (
+        (
+            (
+                (0.50, 0.16),
+                (0.34, 0.32),
+                (0.34, 0.68),
+                (0.50, 0.84),
+                (0.66, 0.68),
+                (0.66, 0.32),
+                (0.50, 0.16),
+            ),
+        ),
+        (
+            (
+                (0.50, 0.16),
+                (0.68, 0.32),
+                (0.68, 0.68),
+                (0.50, 0.84),
+                (0.32, 0.68),
+                (0.32, 0.32),
+                (0.50, 0.16),
+            ),
+        ),
+    ),
+    "1": (
+        (((0.36, 0.30), (0.52, 0.16), (0.52, 0.84)),),
+        (((0.38, 0.28), (0.50, 0.16), (0.50, 0.84)), ((0.36, 0.84), (0.64, 0.84))),
+    ),
+    "2": (
+        (
+            (
+                (0.28, 0.28),
+                (0.40, 0.17),
+                (0.62, 0.17),
+                (0.72, 0.32),
+                (0.60, 0.52),
+                (0.28, 0.84),
+                (0.74, 0.84),
+            ),
+        ),
+    ),
+    "3": ((((0.30, 0.20), (0.70, 0.20), (0.48, 0.46), (0.70, 0.60), (0.64, 0.80), (0.30, 0.82)),),),
+    "4": (
+        (((0.26, 0.18), (0.26, 0.56), (0.74, 0.56)), ((0.64, 0.18), (0.64, 0.84))),
+        (((0.28, 0.18), (0.28, 0.54), (0.72, 0.54), (0.60, 0.18), (0.60, 0.84)),),
+        (((0.60, 0.16), (0.24, 0.60)), ((0.24, 0.60), (0.76, 0.60)), ((0.62, 0.16), (0.62, 0.84))),
+    ),
+    "5": (
+        (
+            (
+                (0.72, 0.18),
+                (0.30, 0.18),
+                (0.30, 0.48),
+                (0.62, 0.48),
+                (0.74, 0.66),
+                (0.56, 0.84),
+                (0.28, 0.80),
+            ),
+        ),
+    ),
+    "6": (
+        (
+            (
+                (0.66, 0.18),
+                (0.36, 0.26),
+                (0.28, 0.62),
+                (0.46, 0.84),
+                (0.70, 0.72),
+                (0.64, 0.50),
+                (0.32, 0.52),
+            ),
+        ),
+    ),
+    "7": (
+        (((0.24, 0.18), (0.76, 0.18), (0.40, 0.84)), ((0.36, 0.52), (0.66, 0.52))),
+        (((0.26, 0.18), (0.74, 0.18), (0.46, 0.84)),),
+    ),
+    "8": (
+        (
+            (
+                (0.50, 0.16),
+                (0.32, 0.30),
+                (0.68, 0.66),
+                (0.50, 0.84),
+                (0.32, 0.66),
+                (0.68, 0.30),
+                (0.50, 0.16),
+            ),
+        ),
+    ),
+    "9": (
+        (
+            (
+                (0.70, 0.32),
+                (0.54, 0.16),
+                (0.32, 0.26),
+                (0.32, 0.48),
+                (0.58, 0.52),
+                (0.70, 0.32),
+                (0.56, 0.84),
+            ),
+        ),
+    ),
+    "A": (
+        (((0.24, 0.82), (0.50, 0.18), (0.76, 0.82)), ((0.34, 0.57), (0.66, 0.57))),
+        (((0.30, 0.84), (0.50, 0.18), (0.70, 0.84)), ((0.36, 0.58), (0.64, 0.58))),
+    ),
+    "B": (
+        (
+            (
+                (0.28, 0.16),
+                (0.28, 0.84),
+                (0.64, 0.80),
+                (0.68, 0.60),
+                (0.30, 0.50),
+                (0.66, 0.38),
+                (0.62, 0.18),
+                (0.28, 0.16),
+            ),
+        ),
+    ),
+    "D": ((((0.28, 0.16), (0.28, 0.84), (0.64, 0.78), (0.76, 0.50), (0.64, 0.22), (0.28, 0.16)),),),
+    "E": (
+        (((0.72, 0.18), (0.28, 0.18), (0.28, 0.82), (0.72, 0.82)), ((0.28, 0.50), (0.64, 0.50))),
+    ),
+    "F": ((((0.72, 0.18), (0.28, 0.18), (0.28, 0.84)), ((0.28, 0.50), (0.64, 0.50))),),
+    "G": (
+        (
+            (
+                (0.72, 0.26),
+                (0.48, 0.16),
+                (0.26, 0.36),
+                (0.26, 0.66),
+                (0.50, 0.84),
+                (0.74, 0.72),
+                (0.74, 0.52),
+                (0.52, 0.52),
+            ),
+        ),
+    ),
+    "H": (
+        (((0.34, 0.18), (0.34, 0.82)), ((0.66, 0.18), (0.66, 0.82)), ((0.34, 0.50), (0.66, 0.50))),
+        (((0.20, 0.18), (0.20, 0.82)), ((0.80, 0.18), (0.80, 0.82)), ((0.20, 0.50), (0.80, 0.50))),
+        (((0.26, 0.18), (0.26, 0.82)), ((0.26, 0.50), (0.74, 0.50)), ((0.74, 0.18), (0.74, 0.82))),
+    ),
+    "I": (
+        (((0.38, 0.18), (0.62, 0.18)), ((0.50, 0.18), (0.50, 0.82)), ((0.38, 0.82), (0.62, 0.82))),
+    ),
+    "J": (
+        (((0.34, 0.18), (0.74, 0.18)), ((0.60, 0.18), (0.60, 0.68), (0.44, 0.84), (0.28, 0.72))),
+    ),
+    "K": ((((0.28, 0.18), (0.28, 0.82)), ((0.72, 0.18), (0.28, 0.50), (0.74, 0.82))),),
+    "M": (
+        (
+            ((0.20, 0.82), (0.20, 0.18)),
+            ((0.20, 0.18), (0.50, 0.56)),
+            ((0.50, 0.56), (0.80, 0.18)),
+            ((0.80, 0.18), (0.80, 0.82)),
+        ),
+        (((0.20, 0.82), (0.20, 0.18)), ((0.20, 0.18), (0.50, 0.56), (0.80, 0.18), (0.80, 0.82))),
+    ),
+    "N": (
+        (((0.24, 0.82), (0.24, 0.18)), ((0.24, 0.18), (0.76, 0.82)), ((0.76, 0.82), (0.76, 0.18))),
+    ),
+    "O": (
+        (
+            (
+                (0.50, 0.16),
+                (0.24, 0.34),
+                (0.24, 0.66),
+                (0.50, 0.84),
+                (0.76, 0.66),
+                (0.76, 0.34),
+                (0.50, 0.16),
+            ),
+        ),
+    ),
+    "P": ((((0.28, 0.84), (0.28, 0.16), (0.64, 0.18), (0.72, 0.34), (0.62, 0.50), (0.28, 0.50)),),),
+    "Q": (
+        (
+            (
+                (0.50, 0.16),
+                (0.24, 0.34),
+                (0.24, 0.66),
+                (0.50, 0.82),
+                (0.74, 0.66),
+                (0.74, 0.34),
+                (0.50, 0.16),
+            ),
+            ((0.54, 0.60), (0.80, 0.84)),
+        ),
+    ),
+    "R": (
+        (
+            ((0.28, 0.16), (0.28, 0.84)),
+            ((0.28, 0.16), (0.64, 0.18), (0.70, 0.34), (0.58, 0.50), (0.28, 0.50), (0.74, 0.84)),
+        ),
+    ),
+    "T": ((((0.22, 0.20), (0.78, 0.20)), ((0.50, 0.20), (0.50, 0.84))),),
+    "Y": (
+        (((0.24, 0.18), (0.50, 0.50)), ((0.76, 0.18), (0.50, 0.50)), ((0.50, 0.50), (0.50, 0.84))),
+    ),
+    "Z": (
+        (((0.22, 0.18), (0.78, 0.18), (0.22, 0.82), (0.78, 0.82)), ((0.34, 0.50), (0.66, 0.50))),
     ),
 }
 
@@ -80,35 +293,14 @@ def _resample_stroke(points: Sequence[TrajectoryPoint]) -> list[tuple[float, flo
     return result
 
 
-def _custom_strokes(label: str, stroke_count: int) -> tuple[Stroke, ...]:
-    """Build explicitly defined geometry for supported custom label/count pairs."""
-    paths = _CUSTOM_STROKE_PATHS.get((label, stroke_count))
-    if paths is None:
-        raise ValueError(
-            f"No starter geometry is defined for configured label {label!r} "
-            f"with {stroke_count} stroke(s)"
-        )
-    return tuple(
-        Stroke(
-            points=tuple(
-                TrajectoryPoint(x=x, y=y, t=point_index * _SAMPLE_PERIOD_S)
-                for point_index, (x, y) in enumerate(path)
-            )
-        )
-        for path in paths
-    )
-
-
-def _fresh_template(
-    label: str, source: CharacterSample | None, config: AppConfig
+def _build_template_from_strokes(
+    label: str,
+    source_strokes: Sequence[Stroke],
+    config: AppConfig,
+    *,
+    writer_id: str = "starter-template",
+    notes: str = "Canonical geometric starter template.",
 ) -> CharacterSample:
-    expected = config.characters.expected_strokes(label)
-    source_strokes = (
-        source.strokes if source is not None and source.num_strokes == expected else None
-    )
-    if source_strokes is None:
-        source_strokes = _custom_strokes(label, expected)
-
     strokes: list[Stroke] = []
     elapsed_points = 0
     for source_stroke in source_strokes:
@@ -122,14 +314,49 @@ def _fresh_template(
 
     sample = CharacterSample(
         label=label,
-        writer_id="starter-template",
+        writer_id=writer_id,
         mechanism="starter_template",
         roi_size=(640, 480),
         strokes=tuple(strokes),
-        notes="Canonical geometric starter template.",
+        notes=notes,
     )
     validate_sample(sample, config)
     return sample
+
+
+def _paths_to_strokes(paths: tuple[tuple[tuple[float, float], ...], ...]) -> tuple[Stroke, ...]:
+    return tuple(
+        Stroke(
+            points=tuple(
+                TrajectoryPoint(x=x, y=y, t=point_index * _SAMPLE_PERIOD_S)
+                for point_index, (x, y) in enumerate(path)
+            )
+        )
+        for path in paths
+    )
+
+
+def _custom_strokes(label: str, stroke_count: int) -> tuple[Stroke, ...]:
+    """Build explicitly defined geometry for supported custom label/count pairs."""
+    paths = _CUSTOM_STROKE_PATHS.get((label, stroke_count))
+    if paths is None:
+        raise ValueError(
+            f"No starter geometry is defined for configured label {label!r} "
+            f"with {stroke_count} stroke(s)"
+        )
+    return _paths_to_strokes(paths)
+
+
+def _fresh_template(
+    label: str, source: CharacterSample | None, config: AppConfig
+) -> CharacterSample:
+    expected = config.characters.expected_strokes(label)
+    source_strokes = (
+        source.strokes if source is not None and source.num_strokes == expected else None
+    )
+    if source_strokes is None:
+        source_strokes = _custom_strokes(label, expected)
+    return _build_template_from_strokes(label, source_strokes, config)
 
 
 def load_starter_templates(config: AppConfig | None = None) -> list[CharacterSample]:
@@ -149,3 +376,47 @@ def get_reference_template(label: str, config: AppConfig | None = None) -> Chara
         raise KeyError(f"Unknown character label: {label!r}")
     source = build_default_36_samples().get(label)
     return _fresh_template(label, source, selected_config)
+
+
+def load_recognition_templates(
+    config: AppConfig | None = None,
+    *,
+    extra_data_dir: Path | str | None = None,
+    max_extra_per_label: int = 5,
+) -> list[CharacterSample]:
+    """Load starter templates plus multi-style handwriting variants for live recognition."""
+    selected_config = load_config() if config is None else config
+    templates = load_starter_templates(selected_config)
+    valid_labels = set(selected_config.characters.all_labels)
+
+    for label in selected_config.characters.all_labels:
+        variants = _HANDWRITING_VARIANTS.get(label, ())
+        for idx, paths in enumerate(variants, start=1):
+            templates.append(
+                _build_template_from_strokes(
+                    label,
+                    _paths_to_strokes(paths),
+                    selected_config,
+                    writer_id=f"variant-{idx}",
+                    notes="Curated handwriting style variant.",
+                )
+            )
+
+    if extra_data_dir is not None and max_extra_per_label > 0:
+        extra_root = Path(extra_data_dir)
+        if extra_root.is_dir():
+            counts: dict[str, int] = {}
+            for json_path in sorted(extra_root.rglob("*.json")):
+                try:
+                    sample = load_sample(json_path, config=selected_config)
+                except (TrajectoryValidationError, OSError):
+                    continue
+                if sample.label not in valid_labels:
+                    continue
+                used = counts.get(sample.label, 0)
+                if used >= max_extra_per_label:
+                    continue
+                counts[sample.label] = used + 1
+                templates.append(sample)
+
+    return templates
