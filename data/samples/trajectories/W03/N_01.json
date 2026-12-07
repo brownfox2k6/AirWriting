@@ -1,0 +1,37 @@
+{
+  "label": "N",
+  "writer_id": "W03",
+  "mechanism": "M3_spacebar",
+  "roi_size": [
+    640,
+    480
+  ],
+  "strokes": [
+    {
+      "points": [
+        {
+          "x": 0.24236,
+          "y": 0.84156,
+          "t": 0.0
+        },
+        {
+          "x": 0.23878,
+          "y": 0.15681,
+          "t": 0.04
+        },
+        {
+          "x": 0.75605,
+          "y": 0.83778,
+          "t": 0.08
+        },
+        {
+          "x": 0.75587,
+          "y": 0.15919,
+          "t": 0.12
+        }
+      ]
+    }
+  ],
+  "timestamp_iso": "2026-12-08T00:00:00Z",
+  "notes": "Anonymous synthetic sample for reproducible verification"
+}

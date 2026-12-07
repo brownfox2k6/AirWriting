@@ -1,0 +1,32 @@
+{
+  "label": "V",
+  "writer_id": "W02",
+  "mechanism": "M2_gesture",
+  "roi_size": [
+    640,
+    480
+  ],
+  "strokes": [
+    {
+      "points": [
+        {
+          "x": 0.22514,
+          "y": 0.16235,
+          "t": 0.0
+        },
+        {
+          "x": 0.51214,
+          "y": 0.83342,
+          "t": 0.04
+        },
+        {
+          "x": 0.77991,
+          "y": 0.15573,
+          "t": 0.08
+        }
+      ]
+    }
+  ],
+  "timestamp_iso": "2026-12-08T00:00:00Z",
+  "notes": "Anonymous synthetic sample for reproducible verification"
+}

@@ -1,0 +1,42 @@
+{
+  "label": "M",
+  "writer_id": "W02",
+  "mechanism": "M2_gesture",
+  "roi_size": [
+    640,
+    480
+  ],
+  "strokes": [
+    {
+      "points": [
+        {
+          "x": 0.20971,
+          "y": 0.84062,
+          "t": 0.0
+        },
+        {
+          "x": 0.20548,
+          "y": 0.16327,
+          "t": 0.04
+        },
+        {
+          "x": 0.49328,
+          "y": 0.56048,
+          "t": 0.08
+        },
+        {
+          "x": 0.7979,
+          "y": 0.15463,
+          "t": 0.12
+        },
+        {
+          "x": 0.79291,
+          "y": 0.84041,
+          "t": 0.16
+        }
+      ]
+    }
+  ],
+  "timestamp_iso": "2026-12-08T00:00:00Z",
+  "notes": "Anonymous synthetic sample for reproducible verification"
+}
