@@ -1,0 +1,55 @@
+{
+  "label": "H",
+  "writer_id": "W03",
+  "mechanism": "M3_spacebar",
+  "roi_size": [
+    640,
+    480
+  ],
+  "strokes": [
+    {
+      "points": [
+        {
+          "x": 0.26418,
+          "y": 0.16424,
+          "t": 0.0
+        },
+        {
+          "x": 0.25742,
+          "y": 0.8389,
+          "t": 0.04
+        }
+      ]
+    },
+    {
+      "points": [
+        {
+          "x": 0.73787,
+          "y": 0.15351,
+          "t": 0.2
+        },
+        {
+          "x": 0.7427,
+          "y": 0.84476,
+          "t": 0.24
+        }
+      ]
+    },
+    {
+      "points": [
+        {
+          "x": 0.25997,
+          "y": 0.49803,
+          "t": 0.4
+        },
+        {
+          "x": 0.74436,
+          "y": 0.49062,
+          "t": 0.44
+        }
+      ]
+    }
+  ],
+  "timestamp_iso": "2026-12-08T00:00:00Z",
+  "notes": "Anonymous synthetic sample for reproducible verification"
+}
