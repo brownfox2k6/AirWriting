@@ -1130,3 +1130,7 @@ class MainWindow(QMainWindow):
         if self._experiment_session is not None:
             self._experiment_session.close()
         super().closeEvent(event)
+
+
+# alo
+# asdasdasdasd
