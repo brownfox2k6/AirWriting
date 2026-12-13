@@ -6,7 +6,16 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from PyQt6.QtCore import QPointF, QRect, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter, QPaintEvent, QPen
+from PyQt6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QImage,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPen,
+)
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from airwriting.config import ROIConfig
@@ -191,6 +200,22 @@ class CameraViewWidget(QWidget):
                 return self._region_to_widget_rect(region, v_rect)
         return None
 
+    def feedback_banner_rect(self) -> ROIRect | None:
+        """Return widget pixel bounds for the active feedback toast banner, or None."""
+        if not self._feedback_banner:
+            return None
+        v_rect = self.video_rect()
+        r_rect = self.active_roi_rect()
+        if v_rect is None or r_rect is None:
+            return None
+        rect = self._compute_feedback_banner_rect(
+            v_rect,
+            r_rect,
+            self._feedback_banner,
+            self._feedback_banner_font(),
+        )
+        return ROIRect(x=rect.x(), y=rect.y(), width=rect.width(), height=rect.height())
+
     def cursor_widget_pos(self) -> tuple[int, int] | None:
         """Return widget pixel `(x, y)` of the hover cursor when in `State 1`, else None."""
         v_rect = self.video_rect()
@@ -279,7 +304,7 @@ class CameraViewWidget(QWidget):
             else:
                 self._draw_hover_cursor(painter)
             if self._feedback_banner:
-                self._draw_feedback_banner(painter, r_rect, self._feedback_banner)
+                self._draw_feedback_banner(painter, v_rect, r_rect, self._feedback_banner)
             self._draw_hand_pose_badge(painter, v_rect)
 
             if self._overlay_renderer is not None:
@@ -366,23 +391,65 @@ class CameraViewWidget(QWidget):
             painter.setPen(QColor(248, 250, 252))
             painter.drawText(qrect, Qt.AlignmentFlag.AlignCenter, region.label)
 
-    def _draw_feedback_banner(self, painter: QPainter, roi_rect: ROIRect, message: str) -> None:
+    @staticmethod
+    def _feedback_banner_font() -> QFont:
         font = QFont()
         font.setPointSize(10)
         font.setBold(True)
+        return font
+
+    @staticmethod
+    def _compute_feedback_banner_rect(
+        video_rect: ROIRect,
+        roi_rect: ROIRect,
+        message: str,
+        font: QFont,
+    ) -> QRect:
+        metrics = QFontMetrics(font)
+        pad_x = 18
+        pad_y = 6
+        max_banner_w = max(120, video_rect.width - 24)
+        max_text_w = max(80, max_banner_w - 2 * pad_x)
+        flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
+        single_line_w = metrics.horizontalAdvance(message)
+        text_bounds = metrics.boundingRect(QRect(0, 0, max_text_w, 1000), flags, message)
+        needed_text_w = (
+            max(text_bounds.width(), single_line_w)
+            if single_line_w <= max_text_w
+            else text_bounds.width()
+        )
+        banner_w = min(max_banner_w, max(120, needed_text_w + 2 * pad_x))
+        banner_h = max(28, text_bounds.height() + 2 * pad_y)
+        bx = roi_rect.x + (roi_rect.width - banner_w) // 2
+        bx = max(
+            video_rect.x + 12,
+            min(bx, max(video_rect.x + 12, video_rect.right - 12 - banner_w)),
+        )
+        by = roi_rect.y + round(roi_rect.height * 0.16)
+        by = min(by, max(video_rect.y + 8, video_rect.bottom - 8 - banner_h))
+        return QRect(bx, by, banner_w, banner_h)
+
+    def _draw_feedback_banner(
+        self,
+        painter: QPainter,
+        video_rect: ROIRect,
+        roi_rect: ROIRect,
+        message: str,
+    ) -> None:
+        font = self._feedback_banner_font()
         painter.setFont(font)
 
-        banner_w = min(220, max(120, roi_rect.width - 24))
-        banner_h = 28
-        bx = roi_rect.x + (roi_rect.width - banner_w) // 2
-        by = roi_rect.y + round(roi_rect.height * 0.16)
-        banner_rect = QRect(bx, by, banner_w, banner_h)
+        banner_rect = self._compute_feedback_banner_rect(video_rect, roi_rect, message, font)
 
         painter.setBrush(QColor(16, 185, 129, 225))
         painter.setPen(QPen(QColor(236, 253, 245), 1))
         painter.drawRoundedRect(banner_rect, 6, 6)
         painter.setPen(QColor(15, 23, 42))
-        painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, message)
+        painter.drawText(
+            banner_rect.adjusted(10, 4, -10, -4),
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            message,
+        )
 
     def _draw_interaction_strokes(
         self,

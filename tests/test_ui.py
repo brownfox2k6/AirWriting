@@ -2982,3 +2982,294 @@ def test_main_window_experiment_runner_hotkeys_focus_tick_and_m3_form_isolation(
         window.close()
         qt_app.processEvents()
     assert not runner._indicator_timer.isActive()
+
+
+def test_main_window_experiment_runner_gui_session_initializer_and_expanded_layout(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    from airwriting.core.trajectory import CharacterSample
+    from airwriting.experiment.runner_session import RunnerState
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.main_window import AppMode
+
+    class TargetRecognizer:
+        def __init__(self) -> None:
+            self.window: MainWindow | None = None
+
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample, k
+            assert self.window is not None
+            session = self.window.experiment_session()
+            assert session is not None
+            return [Prediction(session.view.target_char, 95.0)]
+
+    config = load_config(overrides={"experiment": {"rest_duration_s": 120.0}})
+    recognizer = TargetRecognizer()
+    window = MainWindow(config, recognizer=recognizer, auto_start=False)
+    recognizer.window = window
+    window.show()
+    window.experiment_mode_button.click()
+    qt_app.processEvents()
+
+    runner = window.experiment_runner_widget
+    try:
+        # Camera selector / probing UI is intentionally absent.
+        assert not hasattr(window, "camera_selector")
+        assert not hasattr(window, "refresh_cameras_button")
+
+        # Non-layouted participant_label stays hidden so "P00" never overlaps "Participant".
+        assert runner.participant_label.isHidden() is True
+
+        assert window.experiment_session() is None
+        assert runner.session_setup_bar.isVisible() is True
+        assert runner.start_button.isEnabled() is False
+        assert window.is_experiment_expanded is False
+        assert window.camera_view.isVisible() is True
+        assert runner.minimumSizeHint().width() <= window._experiment_scroll.viewport().width()
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+        assert window._experiment_scroll.verticalScrollBar().maximum() == 0
+
+        # Invalid participant ID shows error without creating output directory or session.
+        runner.output_dir_input.setText(str(tmp_path))
+        runner.participant_input.setText("BAD")
+        runner.create_session_button.click()
+        qt_app.processEvents()
+        assert window.experiment_session() is None
+        assert runner.start_button.isEnabled() is False
+        assert list(tmp_path.iterdir()) == []
+        assert "Invalid participant_id" in runner.message_label.text()
+
+        # Valid participant ID initializes CSV session directly from GUI and unlocks Start.
+        runner.participant_input.setText("P01")
+        runner.create_session_button.click()
+        qt_app.processEvents()
+
+        session = window.experiment_session()
+        assert session is not None
+        assert session.state is RunnerState.SETUP
+        assert session.official_csv_path.parent.name.startswith("P01_")
+        assert session.official_csv_path.exists()
+        assert runner.start_button.isEnabled() is True
+        assert window.is_experiment_expanded is False
+        assert window.camera_view.isVisible() is True
+        assert runner.minimumSizeHint().width() <= window._experiment_scroll.viewport().width()
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+        assert window._experiment_scroll.verticalScrollBar().maximum() == 0
+
+        # Start -> PRE_BLOCK (Borg Pre): expands questionnaire to center stage and hides camera.
+        runner.start_button.click()
+        qt_app.processEvents()
+        assert session.state is RunnerState.PRE_BLOCK
+        assert window.is_experiment_expanded is True
+        assert window.camera_view.isVisible() is False
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+
+        # Submit pre-block Borg -> returns to compact sidebar + visible camera for Begin Block.
+        runner.pre_borg_form.set_value(1.0)
+        runner.pre_borg_form.submit_button.click()
+        qt_app.processEvents()
+        assert window.is_experiment_expanded is False
+        assert window.camera_view.isVisible() is True
+        assert runner.minimumSizeHint().width() <= window._experiment_scroll.viewport().width()
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+        assert window._experiment_scroll.verticalScrollBar().maximum() == 0
+
+        # Begin block -> WARM_UP / FORMAL_CODES keep camera visible & compact sidebar.
+        runner.begin_block_button.click()
+        qt_app.processEvents()
+        assert session.state is RunnerState.WARM_UP
+        assert window.is_experiment_expanded is False
+        assert window.camera_view.isVisible() is True
+        assert runner.minimumSizeHint().width() <= window._experiment_scroll.viewport().width()
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+        assert window._experiment_scroll.verticalScrollBar().maximum() == 0
+
+        # Advance 3 blocks by committing samples cleanly and submitting expanded questionnaires.
+        def _fresh_sample() -> CharacterSample:
+            return CharacterSample(
+                label="0",
+                writer_id="live",
+                mechanism="M1_dwell",
+                roi_size=(640, 480),
+                strokes=(),
+            )
+
+        tlx_vals = {
+            "mental": 30.0,
+            "physical": 35.0,
+            "temporal": 25.0,
+            "performance": 40.0,
+            "effort": 45.0,
+            "frustration": 20.0,
+        }
+        for block_idx in range(1, 4):
+            if block_idx > 1:
+                assert session.state is RunnerState.PRE_BLOCK
+                assert window.is_experiment_expanded is True
+                assert window.camera_view.isVisible() is False
+                assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+                runner.pre_borg_form.set_value(float(block_idx))
+                runner.pre_borg_form.submit_button.click()
+                qt_app.processEvents()
+                assert window.is_experiment_expanded is False
+                assert window.camera_view.isVisible() is True
+                assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+                assert window._experiment_scroll.verticalScrollBar().maximum() == 0
+                runner.begin_block_button.click()
+                qt_app.processEvents()
+
+            now = time.perf_counter() + 1.0
+            for trial_idx in range(20):
+                now += 0.1
+                view = session.on_committed_sample(_fresh_sample(), timestamp_s=now)
+                if trial_idx == 3:
+                    assert view.state is RunnerState.FORMAL_CODES
+                    window._on_runner_state_changed(view)
+                    qt_app.processEvents()
+                    assert window.is_experiment_expanded is False
+                    assert window.camera_view.isVisible() is True
+                    assert runner.minimumSizeHint().width() <= (
+                        window._experiment_scroll.viewport().width()
+                    )
+                    assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+                    assert window._experiment_scroll.verticalScrollBar().maximum() == 0
+
+            window._on_runner_state_changed(session.view)
+            qt_app.processEvents()
+            assert session.state is RunnerState.POST_BLOCK
+            assert window.is_experiment_expanded is True
+            assert window.camera_view.isVisible() is False
+            assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+            if block_idx < 3:
+                assert "Gorilla Arm" in runner.rest_ergonomic_tip_label.text()
+                assert runner.rest_ergonomic_tip_label.isVisible() is True
+
+            runner.post_borg_form.set_value(float(block_idx + 2))
+            runner.post_borg_form.submit_button.click()
+            qt_app.processEvents()
+            assert window.is_experiment_expanded is True
+            assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+
+            runner.nasa_tlx_form.set_values(tlx_vals)
+            runner.nasa_tlx_form.submit_button.click()
+            qt_app.processEvents()
+
+            if block_idx < 3:
+                assert session.state is RunnerState.REST_NEXT_BLOCK
+                assert window.is_experiment_expanded is True
+                assert window.camera_view.isVisible() is False
+                assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+                runner.skip_rest_button.click()
+                runner.confirm_skip_rest_button.click()
+                qt_app.processEvents()
+
+        # After Block 3 -> END_SESSION (SUS + ranking) is expanded with camera hidden.
+        assert session.state is RunnerState.END_SESSION
+        assert window.is_experiment_expanded is True
+        assert window.camera_view.isVisible() is False
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+
+        for q_idx in range(1, 11):
+            runner.sus_ranking_form.set_sus_answer(q_idx, 5 if q_idx % 2 == 1 else 1)
+        runner.sus_ranking_form.set_ranking("M1", "M2", "M3")
+        runner.sus_ranking_form.submit_button.click()
+        qt_app.processEvents()
+
+        # FINISHED stays expanded and brings back session_setup_bar to start another participant.
+        assert session.state is RunnerState.FINISHED
+        assert window.is_experiment_expanded is True
+        assert window.camera_view.isVisible() is False
+        assert runner.session_setup_bar.isVisible() is True
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+
+        # Switching back to Demo Mode restores visible camera and compact 276..296 sidebar.
+        window.demo_mode_button.click()
+        qt_app.processEvents()
+        assert window.app_mode is AppMode.DEMO
+        assert window.is_experiment_expanded is False
+        assert window.camera_view.isVisible() is True
+        assert window._sidebar.minimumWidth() == 276
+        assert window._sidebar.maximumWidth() == 296
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_camera_view_feedback_banner_expands_and_wraps_for_mobilenet_switch_message(
+    qt_app: QCoreApplication,
+) -> None:
+    from PyQt6.QtGui import QFontMetrics
+
+    from airwriting.core.trajectory import CharacterSample
+    from airwriting.recognition.base import Prediction
+
+    roi = ROIConfig(x_min=0.15, y_min=0.15, x_max=0.85, y_max=0.85)
+    widget = CameraViewWidget(roi)
+    widget.resize(960, 540)
+    frame = QImage(640, 480, QImage.Format.Format_RGB888)
+    frame.fill(0)
+    widget.set_frame(frame)
+
+    msg = "Đã chuyển mô hình nhận diện: MobileNetV3"
+    widget.set_feedback_banner(msg)
+    widget.grab()
+
+    v_rect = widget.video_rect()
+    rect = widget.feedback_banner_rect()
+    assert v_rect is not None
+    assert rect is not None
+    text_width = QFontMetrics(widget._feedback_banner_font()).horizontalAdvance(msg)
+    assert rect.width > 220
+    assert rect.width >= text_width
+    assert v_rect.x <= rect.x < rect.right <= v_rect.right
+    assert v_rect.y <= rect.y < rect.bottom <= v_rect.bottom
+
+    # Narrow viewport wraps multi-line vertically instead of clipping horizontally.
+    narrow_widget = CameraViewWidget(roi)
+    narrow_widget.resize(480, 360)
+    narrow_widget.set_frame(frame)
+    long_msg = "Đã chuyển mô hình nhận diện: MobileNetV3 (EMNIST-tuned — phiên bản mở rộng dài)"
+    narrow_widget.set_feedback_banner(long_msg)
+    narrow_widget.grab()
+
+    narrow_v_rect = narrow_widget.video_rect()
+    narrow_rect = narrow_widget.feedback_banner_rect()
+    assert narrow_v_rect is not None
+    assert narrow_rect is not None
+    assert narrow_rect.height > 28
+    assert narrow_v_rect.x <= narrow_rect.x < narrow_rect.right <= narrow_v_rect.right
+    assert narrow_v_rect.y <= narrow_rect.y < narrow_rect.bottom <= narrow_v_rect.bottom
+
+    # End-to-end check on MainWindow switching $P -> MobileNetV3 with live frame present.
+    class FakeRecognizer:
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample, k
+            return [Prediction("0", 90.0)]
+
+    window = MainWindow(
+        load_config(),
+        frame_source_factory=lambda: RepeatingFrameSource(open_ok=True, width=640, height=480),
+        recognizer_factory=lambda _cfg: FakeRecognizer(),
+        auto_start=True,
+    )
+    window.show()
+    qt_app.processEvents()
+    try:
+        assert pump_until(qt_app, lambda: window.camera_view.video_rect() is not None)
+        window.select_recognition_model("dollar_p")
+        window.select_recognition_model("mobilenet_v3")
+        qt_app.processEvents()
+        window.camera_view.grab()
+
+        assert window.camera_view.feedback_banner == msg
+        win_v_rect = window.camera_view.video_rect()
+        win_banner = window.camera_view.feedback_banner_rect()
+        assert win_v_rect is not None
+        assert win_banner is not None
+        assert win_banner.width > 220
+        assert win_v_rect.x <= win_banner.x < win_banner.right <= win_v_rect.right
+        assert win_v_rect.y <= win_banner.y < win_banner.bottom <= win_v_rect.bottom
+    finally:
+        window.close()
+        qt_app.processEvents()

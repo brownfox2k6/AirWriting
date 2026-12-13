@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
@@ -44,6 +45,7 @@ from airwriting.experiment.runner_session import (
     RunnerState,
     RunnerViewState,
 )
+from airwriting.experiment.schedule import generate_participant_schedule
 from airwriting.experiment.telemetry import TelemetryCsvWriter
 from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
 from airwriting.interaction.m1_dwell import M1DwellMechanism
@@ -56,7 +58,7 @@ from airwriting.interaction.state_machine import (
 )
 from airwriting.recognition.base import Prediction, Recognizer
 from airwriting.recognition.dollar_p import preprocess_sample_for_recognition
-from airwriting.recognition.factory import create_recognizer
+from airwriting.recognition.factory import DEFAULT_MOBILENET_CHECKPOINT, create_recognizer
 from airwriting.ui.camera_view import CameraViewWidget
 from airwriting.ui.data_collector import DataCollectorWidget
 from airwriting.ui.dwell_buttons import (
@@ -67,7 +69,10 @@ from airwriting.ui.dwell_buttons import (
     Top3DwellController,
 )
 from airwriting.ui.earcons import EarconPlayer
-from airwriting.ui.experiment_runner import ExperimentRunnerWidget
+from airwriting.ui.experiment_runner import (
+    DEFAULT_EXPERIMENT_OUTPUT_DIR,
+    ExperimentRunnerWidget,
+)
 from airwriting.ui.lab_lookup import (
     LabCatalog,
     LabLookupDwellController,
@@ -138,6 +143,7 @@ class MainWindow(QMainWindow):
         self._configured_runner_block_index: int | None = None
         self._camera_index = camera_index
         self._target_fps = target_fps
+        self._experiment_expanded: bool = False
         self._frame_source_factory: Callable[[], FrameSource] = (
             frame_source_factory
             if frame_source_factory is not None
@@ -374,6 +380,10 @@ class MainWindow(QMainWindow):
         self.experiment_runner_widget.state_changed.connect(self._on_runner_state_changed)
         self.experiment_runner_widget.backspace_requested.connect(self._runner_backspace)
         self.experiment_runner_widget.rewrite_requested.connect(self._runner_rewrite)
+        self.experiment_runner_widget.create_session_requested.connect(
+            self.create_experiment_session_from_ui
+        )
+        self.experiment_runner_widget.layout_mode_changed.connect(self._sync_experiment_layout)
         self._runner_timer = QTimer(self)
         self._runner_timer.setInterval(200)
         self._runner_timer.timeout.connect(self._tick_runner)
@@ -523,13 +533,18 @@ class MainWindow(QMainWindow):
         self._demo_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._demo_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._demo_scroll.setWidget(self._demo_panel)
+        self._collector_scroll = QScrollArea(sidebar)
+        self._collector_scroll.setWidgetResizable(True)
+        self._collector_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._collector_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._collector_scroll.setWidget(self._collector_panel)
         self._experiment_scroll = QScrollArea(sidebar)
         self._experiment_scroll.setWidgetResizable(True)
         self._experiment_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._experiment_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._experiment_scroll.setWidget(self._experiment_panel)
         self._mode_stack.addWidget(self._demo_scroll)
-        self._mode_stack.addWidget(self._collector_panel)
+        self._mode_stack.addWidget(self._collector_scroll)
         self._mode_stack.addWidget(self._experiment_scroll)
 
         sidebar_layout.addWidget(self._mode_stack, stretch=1)
@@ -539,11 +554,16 @@ class MainWindow(QMainWindow):
         body.setSpacing(12)
         body.addWidget(self._camera_view, stretch=1)
         body.addWidget(sidebar)
+        self._body_layout = body
 
         root_layout.addWidget(self._minimal_header)
         root_layout.addWidget(self._facilitator_drawer)
         root_layout.addLayout(body, stretch=1)
         self.setCentralWidget(central)
+
+    @property
+    def is_experiment_expanded(self) -> bool:
+        return self._experiment_expanded
 
     @property
     def handedness(self) -> Handedness:
@@ -903,6 +923,14 @@ class MainWindow(QMainWindow):
             self._experiment_session.close()
         official_writer = TelemetryCsvWriter(official_path)
         warmup_writer: TelemetryCsvWriter | None = None
+        resolved_checkpoint = mobilenet_checkpoint
+        if (
+            recognizer is None
+            and resolved_checkpoint is None
+            and self._config.recognition.active_model == "mobilenet_v3"
+            and DEFAULT_MOBILENET_CHECKPOINT.is_file()
+        ):
+            resolved_checkpoint = DEFAULT_MOBILENET_CHECKPOINT
         try:
             if warmup_csv_path is not None:
                 warmup_writer = TelemetryCsvWriter(warmup_csv_path)
@@ -910,7 +938,7 @@ class MainWindow(QMainWindow):
                 session = RunnerSession(
                     self._config,
                     recognizer=recognizer,
-                    mobilenet_checkpoint=mobilenet_checkpoint,
+                    mobilenet_checkpoint=resolved_checkpoint,
                     official_writer=official_writer,
                     warmup_writer=warmup_writer,
                     block_questionnaires_path=resolved_block_q,
@@ -920,7 +948,7 @@ class MainWindow(QMainWindow):
                 session = RunnerSession(
                     self._config,
                     recognizer=recognizer,
-                    mobilenet_checkpoint=mobilenet_checkpoint,
+                    mobilenet_checkpoint=resolved_checkpoint,
                     official_writer=official_writer,
                     warmup_writer=warmup_writer,
                     block_questionnaires_path=resolved_block_q,
@@ -935,6 +963,49 @@ class MainWindow(QMainWindow):
         self.set_experiment_session(session)
         return session
 
+    def create_experiment_session_from_ui(
+        self,
+        output_dir: Path | str | None = None,
+    ) -> RunnerSession | None:
+        """Create and attach a fresh Experiment Runner session from GUI participant/folder."""
+        participant_id = self.experiment_runner_widget.participant_input.text().strip()
+        try:
+            generate_participant_schedule(participant_id, self._config)
+        except (ValueError, RuntimeError) as exc:
+            self.experiment_runner_widget.message_label.setText(str(exc))
+            return None
+
+        if output_dir is not None and str(output_dir).strip():
+            base_dir = Path(output_dir)
+        else:
+            raw_dir = self.experiment_runner_widget.output_dir_input.text().strip()
+            base_dir = Path(raw_dir) if raw_dir else DEFAULT_EXPERIMENT_OUTPUT_DIR
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        folder_stem = f"{participant_id}_{stamp}"
+        session_dir = base_dir / folder_stem
+        suffix = 1
+        while session_dir.exists():
+            session_dir = base_dir / f"{folder_stem}_{suffix}"
+            suffix += 1
+
+        try:
+            session = self.configure_experiment(
+                session_dir / "telemetry.csv",
+                warmup_csv_path=session_dir / "warmup_telemetry.csv",
+                recognizer=self._recognizer if self._custom_recognizer_injected else None,
+            )
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.experiment_runner_widget.message_label.setText(str(exc))
+            return None
+
+        self.experiment_runner_widget.participant_input.setText(participant_id)
+        self.experiment_runner_widget.message_label.setText(
+            f"Đã tạo phiên {participant_id} ({session_dir.name}) — "
+            "bấm 'Start participant' để bắt đầu."
+        )
+        return session
+
     def set_experiment_session(self, session: RunnerSession | None) -> None:
         """Attach a session; the runner never chooses or regenerates schedule data itself."""
         if self._experiment_session is not None and self._experiment_session is not session:
@@ -942,6 +1013,7 @@ class MainWindow(QMainWindow):
         self._experiment_session = session
         self._configured_runner_block_index = None
         self.experiment_runner_widget.set_session(session)
+        self._sync_experiment_layout()
         self._update_mechanism_controls()
 
     def _runner_block_active(self) -> bool:
@@ -973,8 +1045,32 @@ class MainWindow(QMainWindow):
         for button in self._mechanism_buttons.values():
             button.setEnabled(enabled)
 
+    def _sync_experiment_layout(self, _expanded: bool | None = None) -> None:
+        should_expand = (
+            self._app_mode is AppMode.EXPERIMENT_RUNNER
+            and self.experiment_runner_widget.is_expanded_phase
+        )
+        self._experiment_expanded = should_expand
+        if should_expand:
+            self._camera_view.setVisible(False)
+            self._sidebar.setMinimumWidth(0)
+            self._sidebar.setMaximumWidth(16777215)
+            self._body_layout.setStretch(0, 0)
+            self._body_layout.setStretch(1, 1)
+        else:
+            self._camera_view.setVisible(True)
+            self._body_layout.setStretch(0, 1)
+            self._body_layout.setStretch(1, 0)
+            if self._app_mode is AppMode.DEMO:
+                self._sidebar.setMinimumWidth(276)
+                self._sidebar.setMaximumWidth(296)
+            else:
+                self._sidebar.setMinimumWidth(330)
+                self._sidebar.setMaximumWidth(370)
+
     def _on_runner_state_changed(self, state: RunnerViewState) -> None:
         self.experiment_runner_widget.set_view_state(state)
+        self._sync_experiment_layout()
         session = self._experiment_session
         if session is None:
             return
@@ -1093,22 +1189,19 @@ class MainWindow(QMainWindow):
         self._mode_stack.setCurrentWidget(
             {
                 AppMode.DEMO: self._demo_scroll,
-                AppMode.DATA_COLLECTOR: self._collector_panel,
+                AppMode.DATA_COLLECTOR: self._collector_scroll,
                 AppMode.EXPERIMENT_RUNNER: self._experiment_scroll,
             }[mode]
         )
         if mode is AppMode.DEMO:
-            self._sidebar.setMinimumWidth(276)
-            self._sidebar.setMaximumWidth(296)
             self.set_facilitator_drawer_visible(False)
             self._station_title_label.setText("Trạm tra cứu Lab")
         else:
-            self._sidebar.setMinimumWidth(300)
-            self._sidebar.setMaximumWidth(370)
             self.set_facilitator_drawer_visible(True)
             self._station_title_label.setText(
                 "Thu thập dữ liệu" if mode is AppMode.DATA_COLLECTOR else "Experiment Runner"
             )
+        self._sync_experiment_layout()
         non_runner = mode is not AppMode.EXPERIMENT_RUNNER
         self._undo_shortcut.setEnabled(non_runner)
         self._clear_shortcut.setEnabled(non_runner)

@@ -101,6 +101,7 @@ class BorgFormWidget(QWidget):
         super().__init__(cast(Any, parent))
         layout = QVBoxLayout(self)
         title_label = QLabel(title)
+        title_label.setWordWrap(True)
         title_label.setStyleSheet("font-size: 16px; font-weight: bold;")
         prompt_label = QLabel(prompt)
         prompt_label.setWordWrap(True)
@@ -124,6 +125,7 @@ class BorgFormWidget(QWidget):
         layout.addLayout(grid)
 
         self._selection_label = QLabel("Chưa chọn mức mỏi tay (bắt buộc chọn 1 mức).")
+        self._selection_label.setWordWrap(True)
         layout.addWidget(self._selection_label)
 
         self._submit_btn = QPushButton("Tiếp tục")
@@ -194,6 +196,7 @@ class NasaTlxFormWidget(QWidget):
         super().__init__(cast(Any, parent))
         layout = QVBoxLayout(self)
         title_label = QLabel("Bảng hỏi tải công việc NASA-TLX (0–100)")
+        title_label.setWordWrap(True)
         title_label.setStyleSheet("font-size: 16px; font-weight: bold;")
         subtitle_label = QLabel("Kéo cả 6 thanh đánh giá bên dưới để mở nút Tiếp tục:")
         subtitle_label.setWordWrap(True)
@@ -234,6 +237,7 @@ class NasaTlxFormWidget(QWidget):
             self._value_labels[key] = val_label
 
         self._summary_label = QLabel("")
+        self._summary_label.setWordWrap(True)
         layout.addWidget(self._summary_label)
 
         self._submit_btn = QPushButton("Tiếp tục")
@@ -328,6 +332,7 @@ class SusRankingFormWidget(QWidget):
         super().__init__(cast(Any, parent))
         root_layout = QVBoxLayout(self)
         title_label = QLabel("Bảng hỏi SUS (10 câu) & Xếp hạng ưu tiên cơ chế")
+        title_label.setWordWrap(True)
         title_label.setStyleSheet("font-size: 16px; font-weight: bold;")
         root_layout.addWidget(title_label)
 

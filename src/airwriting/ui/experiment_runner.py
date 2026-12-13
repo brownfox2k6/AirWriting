@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any, Literal, cast
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCloseEvent, QKeyEvent
 from PyQt6.QtWidgets import (
+    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
-    QStackedWidget,
+    QScrollArea,
+    QSizePolicy,
+    QStackedLayout,
     QVBoxLayout,
     QWidget,
 )
@@ -50,6 +54,79 @@ _FACILITATOR_FLASH_STYLE = (
     "border-radius: 4px; padding: 4px; } "
     "QLabel { color: #6ee7b7; font-size: 11px; font-weight: bold; }"
 )
+DEFAULT_EXPERIMENT_OUTPUT_DIR = Path("data") / "experiments"
+
+
+class _AdaptiveStackedLayout(QStackedLayout):
+    """QStackedLayout whose geometry queries track only the active page."""
+
+    def sizeHint(self) -> QSize:
+        current = self.currentWidget()
+        return current.sizeHint() if current is not None else super().sizeHint()
+
+    def minimumSize(self) -> QSize:
+        current = self.currentWidget()
+        return current.minimumSizeHint() if current is not None else super().minimumSize()
+
+    def hasHeightForWidth(self) -> bool:
+        current = self.currentWidget()
+        return current.hasHeightForWidth() if current is not None else False
+
+    def heightForWidth(self, width: int) -> int:
+        current = self.currentWidget()
+        if current is None:
+            return -1
+        return (
+            current.heightForWidth(width)
+            if current.hasHeightForWidth()
+            else current.sizeHint().height()
+        )
+
+
+class _AdaptiveStack(QWidget):
+    """Stacked container backed by ``_AdaptiveStackedLayout``."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(cast(Any, parent))
+        self._stack_layout = _AdaptiveStackedLayout(self)
+        self._stack_layout.setContentsMargins(0, 0, 0, 0)
+        self._stack_layout.currentChanged.connect(self._on_current_changed)
+
+    def addWidget(self, widget: QWidget) -> int:
+        index = self._stack_layout.addWidget(widget)
+        self._on_current_changed(self._stack_layout.currentIndex())
+        return index
+
+    def setCurrentWidget(self, widget: QWidget) -> None:
+        self._stack_layout.setCurrentWidget(widget)
+        self._invalidate_ancestors()
+
+    def currentWidget(self) -> QWidget | None:
+        return self._stack_layout.currentWidget()
+
+    def _on_current_changed(self, current_index: int) -> None:
+        for idx in range(self._stack_layout.count()):
+            page = self._stack_layout.widget(idx)
+            if page is None:
+                continue
+            policy = (
+                QSizePolicy.Policy.Preferred if idx == current_index else QSizePolicy.Policy.Ignored
+            )
+            page.setSizePolicy(policy, policy)
+        self._invalidate_ancestors()
+
+    def _invalidate_ancestors(self) -> None:
+        self._stack_layout.invalidate()
+        self.updateGeometry()
+        parent = self.parentWidget()
+        while parent is not None:
+            parent_layout = parent.layout()
+            if parent_layout is not None:
+                parent_layout.invalidate()
+            parent.updateGeometry()
+            if isinstance(parent, QScrollArea):
+                break
+            parent = parent.parentWidget()
 
 
 class ExperimentRunnerWidget(QWidget):
@@ -61,6 +138,8 @@ class ExperimentRunnerWidget(QWidget):
     facilitator_false_start_requested = pyqtSignal(arguments=[])
     facilitator_false_end_requested = pyqtSignal(arguments=[])
     facilitator_note_requested = pyqtSignal(str, arguments=["note"])
+    create_session_requested = pyqtSignal(str, arguments=["output_dir"])
+    layout_mode_changed = pyqtSignal(bool, arguments=["expanded"])
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(cast(Any, parent))
@@ -69,16 +148,55 @@ class ExperimentRunnerWidget(QWidget):
         self._last_rendered_state: RunnerState | None = None
         self._last_rendered_block_index: int = 0
         self._last_flash_text: str = ""
+        self._expanded_phase: bool = False
 
         # Shared session status header
         self.participant_input = QLineEdit("P00", self)
         self.participant_input.setObjectName("experimentParticipantId")
+        self.participant_input.setMinimumWidth(0)
         self.participant_label = QLabel("P00", self)
+        self.participant_label.hide()
         self.mechanism_label = QLabel("—", self)
+        self.mechanism_label.setWordWrap(True)
         self.phase_label = QLabel("Setup", self)
+        self.phase_label.setWordWrap(True)
         self.block_progress_label = QLabel("—", self)
-        self.message_label = QLabel("Enter a participant ID to begin.", self)
+        self.block_progress_label.setWordWrap(True)
+        self.message_label = QLabel(
+            "Nhập mã người tham gia, chọn thư mục CSV và bấm 'Tạo phiên mới'.",
+            self,
+        )
         self.message_label.setWordWrap(True)
+
+        # Session CSV folder initializer (visible in SETUP / FINISHED or when unconfigured)
+        self.session_setup_bar = QFrame(self)
+        self.session_setup_bar.setFrameShape(QFrame.Shape.StyledPanel)
+        self.session_setup_bar.setStyleSheet(
+            "QFrame { background-color: palette(alternate-base); "
+            "border: 1px solid palette(mid); border-radius: 6px; padding: 6px; }"
+        )
+        dir_label = QLabel("Thư mục lưu CSV:", self.session_setup_bar)
+        self.output_dir_input = QLineEdit(
+            str(DEFAULT_EXPERIMENT_OUTPUT_DIR),
+            self.session_setup_bar,
+        )
+        self.output_dir_input.setMinimumWidth(0)
+        self.browse_output_dir_button = QPushButton("Chọn...", self.session_setup_bar)
+        self.browse_output_dir_button.clicked.connect(self._browse_output_dir)
+        self.create_session_button = QPushButton("Tạo phiên mới", self.session_setup_bar)
+        self.create_session_button.clicked.connect(self._request_create_session)
+
+        setup_layout = QVBoxLayout(self.session_setup_bar)
+        setup_layout.setContentsMargins(6, 4, 6, 4)
+        setup_layout.setSpacing(4)
+        setup_layout.addWidget(dir_label)
+        setup_row = QHBoxLayout()
+        setup_row.setContentsMargins(0, 0, 0, 0)
+        setup_row.setSpacing(4)
+        setup_row.addWidget(self.output_dir_input, stretch=1)
+        setup_row.addWidget(self.browse_output_dir_button)
+        setup_layout.addLayout(setup_row)
+        setup_layout.addWidget(self.create_session_button)
 
         # Page 0: Setup / Pre-block ready / Warm-up / Formal trial view
         self.target_label = QLabel("—", self)
@@ -86,7 +204,9 @@ class ExperimentRunnerWidget(QWidget):
         self.target_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.target_label.setStyleSheet("font-size: 72px; font-weight: bold;")
         self.code_progress_label = QLabel("—", self)
+        self.code_progress_label.setWordWrap(True)
         self.attempt_label = QLabel("—", self)
+        self.attempt_label.setWordWrap(True)
 
         self.start_button = QPushButton("Start participant", self)
         self.begin_block_button = QPushButton("Begin block", self)
@@ -104,6 +224,7 @@ class ExperimentRunnerWidget(QWidget):
         )
         self.facilitator_indicator_label.setWordWrap(True)
         self.facilitator_note_input = QLineEdit(self.facilitator_bar)
+        self.facilitator_note_input.setMinimumWidth(0)
         self.facilitator_note_input.setPlaceholderText("Ghi chú sự cố (F3)...")
         self.facilitator_note_button = QPushButton("F3", self.facilitator_bar)
         self.facilitator_note_button.setMaximumWidth(40)
@@ -159,6 +280,19 @@ class ExperimentRunnerWidget(QWidget):
             "QLabel { color: #e0f2fe; font-weight: bold; }"
         )
         self.rest_countdown_label = QLabel("Nghỉ giữa block: 02:00", self.rest_banner)
+        self.rest_countdown_label.setWordWrap(True)
+        self.rest_countdown_label.setStyleSheet(
+            "font-size: 20px; font-weight: bold; color: #38bdf8;"
+        )
+        self.rest_ergonomic_tip_label = QLabel(
+            "Hãy hạ tay xuống bàn, thả lỏng vai và cổ tay trong thời gian nghỉ "
+            "để giảm mỏi tay (Gorilla Arm).",
+            self.rest_banner,
+        )
+        self.rest_ergonomic_tip_label.setWordWrap(True)
+        self.rest_ergonomic_tip_label.setStyleSheet(
+            "color: #cbd5e1; font-size: 13px; font-weight: normal;"
+        )
         self.skip_rest_button = QPushButton("Bỏ qua nghỉ (Điều phối viên)", self.rest_banner)
         self.skip_rest_button.clicked.connect(self._request_skip_rest_confirmation)
 
@@ -187,10 +321,11 @@ class ExperimentRunnerWidget(QWidget):
         rest_banner_layout.setContentsMargins(6, 6, 6, 6)
         rest_banner_layout.setSpacing(6)
         rest_banner_layout.addWidget(self.rest_countdown_label)
+        rest_banner_layout.addWidget(self.rest_ergonomic_tip_label)
         rest_banner_layout.addWidget(self.skip_rest_button)
         rest_banner_layout.addWidget(self.skip_confirm_bar)
 
-        self._post_form_stack = QStackedWidget(self._post_block_page)
+        self._post_form_stack = _AdaptiveStack(self._post_block_page)
         self.post_borg_form = BorgFormWidget(
             self._post_form_stack,
             title="Borg CR10 — Sau block",
@@ -235,7 +370,7 @@ class ExperimentRunnerWidget(QWidget):
         finished_layout.addWidget(self.finished_summary_label)
         finished_layout.addStretch(1)
 
-        self._phase_stack = QStackedWidget(self)
+        self._phase_stack = _AdaptiveStack(self)
         self._phase_stack.addWidget(self._trial_page)
         self._phase_stack.addWidget(self._pre_borg_page)
         self._phase_stack.addWidget(self._post_block_page)
@@ -243,18 +378,54 @@ class ExperimentRunnerWidget(QWidget):
         self._phase_stack.addWidget(self._finished_page)
 
         form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         form.addRow("Participant", self.participant_input)
         form.addRow("Mechanism", self.mechanism_label)
         form.addRow("Phase", self.phase_label)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
         layout.addLayout(form)
         layout.addWidget(self.block_progress_label)
         layout.addWidget(self.message_label)
+        layout.addWidget(self.session_setup_bar)
         layout.addWidget(self._phase_stack, stretch=1)
+        self._root_layout = layout
 
     @property
     def session(self) -> RunnerSession | None:
         return self._session
+
+    @staticmethod
+    def is_expanded_state(state: RunnerViewState | None) -> bool:
+        """Return True during questionnaire, rest, or summary phases where camera is unused."""
+        if state is None:
+            return False
+        if state.state is RunnerState.PRE_BLOCK:
+            return state.questionnaires_enabled and not state.borg_pre_done
+        return state.state in (
+            RunnerState.POST_BLOCK,
+            RunnerState.REST_NEXT_BLOCK,
+            RunnerState.END_SESSION,
+            RunnerState.FINISHED,
+        )
+
+    @property
+    def is_expanded_phase(self) -> bool:
+        """Return True when the widget is currently displaying an expanded phase."""
+        return self._expanded_phase
+
+    def _browse_output_dir(self) -> None:
+        current = self.output_dir_input.text().strip() or str(DEFAULT_EXPERIMENT_OUTPUT_DIR)
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            "Chọn thư mục lưu dữ liệu thực nghiệm",
+            current,
+        )
+        if chosen:
+            self.output_dir_input.setText(chosen)
+
+    def _request_create_session(self) -> None:
+        self.create_session_requested.emit(self.output_dir_input.text().strip())
 
     def stop_timers(self) -> None:
         """Stop transient facilitator timers and restore idle corner bar styling."""
@@ -423,10 +594,25 @@ class ExperimentRunnerWidget(QWidget):
         self.state_changed.emit(state)
 
     def _render(self, state: RunnerViewState | None) -> None:
+        expanded = self.is_expanded_state(state)
+        if expanded != self._expanded_phase:
+            self._expanded_phase = expanded
+            if expanded:
+                self._root_layout.setContentsMargins(32, 16, 32, 16)
+            else:
+                self._root_layout.setContentsMargins(6, 6, 6, 6)
+            self.layout_mode_changed.emit(expanded)
+
         if state is None:
+            self.participant_input.setEnabled(True)
+            self.session_setup_bar.setVisible(True)
             self.start_button.setEnabled(False)
             self.begin_block_button.setEnabled(False)
+            self.message_label.setText(
+                "Nhập mã người tham gia, chọn thư mục CSV và bấm 'Tạo phiên mới'."
+            )
             self._phase_stack.setCurrentWidget(self._trial_page)
+            self.updateGeometry()
             return
 
         state_changed = (
@@ -467,12 +653,14 @@ class ExperimentRunnerWidget(QWidget):
             else "—"
         )
         self.message_label.setText(state.message or " ")
+        show_setup = state.state in (RunnerState.SETUP, RunnerState.FINISHED)
+        self.session_setup_bar.setVisible(show_setup)
         self.start_button.setEnabled(state.state is RunnerState.SETUP and self._session is not None)
         can_begin_block = state.state is RunnerState.PRE_BLOCK and (
             not state.questionnaires_enabled or state.borg_pre_done
         )
         self.begin_block_button.setEnabled(can_begin_block)
-        self.participant_input.setEnabled(state.state is RunnerState.SETUP)
+        self.participant_input.setEnabled(show_setup)
         self._update_facilitator_label(state)
 
         # Select active phase page cleanly
@@ -520,6 +708,7 @@ class ExperimentRunnerWidget(QWidget):
             self._phase_stack.setCurrentWidget(self._finished_page)
         else:
             self._phase_stack.setCurrentWidget(self._trial_page)
+        self.updateGeometry()
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
         if event is None:
