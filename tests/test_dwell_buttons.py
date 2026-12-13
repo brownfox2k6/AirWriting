@@ -7,10 +7,12 @@ import sys
 import pytest
 
 from airwriting.ui.dwell_buttons import (
+    DEFAULT_CLEAR_ALL_DWELL_S,
     DwellButtonController,
     DwellButtonId,
     DwellButtonRegion,
     OutputTextBuffer,
+    default_demo_dwell_durations,
     default_dwell_buttons,
 )
 
@@ -207,3 +209,56 @@ def test_output_text_buffer_append_backspace_and_clear() -> None:
     buf.clear()
     assert buf.text == ""
     assert buf.is_empty is True
+
+
+def test_risk_tiered_per_button_dwell_durations_require_longer_hold_for_clear_all() -> None:
+    controller = DwellButtonController(
+        dwell_duration_s=0.5,
+        per_button_durations=default_demo_dwell_durations(),
+    )
+    assert controller.duration_for(DwellButtonId.UNDO) == pytest.approx(0.5)
+    assert controller.duration_for(DwellButtonId.BACKSPACE) == pytest.approx(0.5)
+    assert controller.duration_for(DwellButtonId.CLEAR_ALL) == pytest.approx(
+        DEFAULT_CLEAR_ALL_DWELL_S
+    )
+
+    undo_pt = _center(controller.regions[0])
+    clear_pt = _center(controller.regions[2])
+
+    # Undo still triggers at 0.50s
+    controller.update(undo_pt, timestamp_s=1.00)
+    assert controller.update(undo_pt, timestamp_s=1.50).triggered_id == DwellButtonId.UNDO
+
+    # Exit and wait past cooldown, then hover CLEAR_ALL: must NOT trigger at 0.50s or 0.80s
+    controller.update((0.50, 0.50), timestamp_s=1.60)
+    controller.update(clear_pt, timestamp_s=2.00)
+    at_half = controller.update(clear_pt, timestamp_s=2.50)
+    assert at_half.triggered_id is None
+    assert at_half.progress == pytest.approx(0.5 / DEFAULT_CLEAR_ALL_DWELL_S)
+    at_080 = controller.update(clear_pt, timestamp_s=2.80)
+    assert at_080.triggered_id is None
+    assert at_080.progress < 1.0
+
+    # Holding through DEFAULT_CLEAR_ALL_DWELL_S (0.95s) triggers CLEAR_ALL cleanly
+    fired = controller.update(clear_pt, timestamp_s=2.95)
+    assert fired.triggered_id == DwellButtonId.CLEAR_ALL
+    assert fired.progress == pytest.approx(1.0)
+
+    # Region-level dwell_duration_s override & validation
+    custom_region = DwellButtonRegion(
+        button_id="danger",
+        label="Danger",
+        x_min=0.1,
+        y_min=0.02,
+        x_max=0.3,
+        y_max=0.12,
+        dwell_duration_s=1.2,
+    )
+    custom_ctrl = DwellButtonController((custom_region,), dwell_duration_s=0.5)
+    assert custom_ctrl.duration_for("danger") == pytest.approx(1.2)
+    with pytest.raises(ValueError):
+        DwellButtonRegion("bad", "Bad", 0.1, 0.02, 0.3, 0.12, dwell_duration_s=0.0)
+    with pytest.raises(ValueError):
+        DwellButtonController(per_button_durations={DwellButtonId.CLEAR_ALL: -0.5})
+    with pytest.raises(ValueError):
+        DwellButtonController(per_button_durations={DwellButtonId.CLEAR_ALL: True})

@@ -47,7 +47,13 @@ from airwriting.experiment.runner_session import (
 )
 from airwriting.experiment.schedule import generate_participant_schedule
 from airwriting.experiment.telemetry import TelemetryCsvWriter
-from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
+from airwriting.interaction.hand_pose import (
+    HandDistanceStatus,
+    HandPose,
+    PoseDebouncer,
+    classify_hand_distance,
+    classify_hand_pose,
+)
 from airwriting.interaction.m1_dwell import M1DwellMechanism
 from airwriting.interaction.m2_gesture import M2GestureMechanism
 from airwriting.interaction.m3_spacebar import M3SpacebarMechanism
@@ -59,7 +65,7 @@ from airwriting.interaction.state_machine import (
 from airwriting.recognition.base import Prediction, Recognizer
 from airwriting.recognition.dollar_p import preprocess_sample_for_recognition
 from airwriting.recognition.factory import DEFAULT_MOBILENET_CHECKPOINT, create_recognizer
-from airwriting.ui.camera_view import CameraViewWidget
+from airwriting.ui.camera_view import CameraViewWidget, CommitConfirmationHud
 from airwriting.ui.data_collector import DataCollectorWidget
 from airwriting.ui.dwell_buttons import (
     DwellButtonController,
@@ -67,6 +73,7 @@ from airwriting.ui.dwell_buttons import (
     DwellButtonState,
     OutputTextBuffer,
     Top3DwellController,
+    default_demo_dwell_durations,
 )
 from airwriting.ui.earcons import EarconPlayer
 from airwriting.ui.experiment_runner import (
@@ -83,6 +90,7 @@ from airwriting.ui.threshold_panel import DemoMechanismId, ThresholdPanel, get_m
 from airwriting.ui.xai_panel import XAIExplainPanel
 
 DEFAULT_DEMO_CONFIG_PATH = Path.home() / ".config" / "airwriting" / "demo_config.json"
+UNDO_CLEAR_WINDOW_MS = 4000
 
 
 class AppMode(StrEnum):
@@ -165,7 +173,7 @@ class MainWindow(QMainWindow):
         self._dwell_buttons: DwellButtonController = (
             dwell_button_controller
             if dwell_button_controller is not None
-            else DwellButtonController()
+            else DwellButtonController(per_button_durations=default_demo_dwell_durations())
         )
         self._top3_dwell: Top3DwellController = (
             top3_dwell_controller if top3_dwell_controller is not None else Top3DwellController()
@@ -188,11 +196,14 @@ class MainWindow(QMainWindow):
         self._facilitator_drawer_open: bool = False
         self._text_buffer = OutputTextBuffer()
         self._feedback_message = ""
+        self._undo_clear_buffer = ""
+        self._undo_clear_expected_current = ""
         self._handedness = Handedness.RIGHT
         self._fps = 0.0
         self._frame_aspect_ratio = 1.0
         self._tracking_result: TrackingResult | None = None
         self._hand_pose = HandPose.UNKNOWN
+        self._hand_distance = HandDistanceStatus.UNKNOWN
         self._pose_debouncer = PoseDebouncer(debounce_s=config.m2_gesture.debounce_s)
         self._tracker: HandTracker | None = None
         self._worker: CameraWorker | None = None
@@ -269,6 +280,12 @@ class MainWindow(QMainWindow):
         self._feedback_timer = QTimer(self)
         self._feedback_timer.setSingleShot(True)
         self._feedback_timer.timeout.connect(self._clear_feedback)
+        self._undo_clear_timer = QTimer(self)
+        self._undo_clear_timer.setSingleShot(True)
+        self._undo_clear_timer.timeout.connect(self._expire_undo_clear_buffer)
+        self._commit_hud_timer = QTimer(self)
+        self._commit_hud_timer.setSingleShot(True)
+        self._commit_hud_timer.timeout.connect(self._clear_commit_confirmation)
 
         # Hot-swappable M1/M2/M3 mechanism controls, dynamic guide & collapsible threshold tuner
         self.m1_button = QPushButton("M1 Dwell", parent=self)
@@ -391,6 +408,7 @@ class MainWindow(QMainWindow):
         self._setup_shortcuts()
         self._build_layout()
         self._refresh_header_guide()
+        self._sync_code_hud()
         self.set_facilitator_drawer_visible(False)
         for child in self.findChildren(QWidget):
             child.installEventFilter(self)
@@ -566,6 +584,18 @@ class MainWindow(QMainWindow):
         return self._experiment_expanded
 
     @property
+    def hand_distance(self) -> HandDistanceStatus:
+        return self._hand_distance
+
+    @property
+    def can_restore_cleared_text(self) -> bool:
+        return bool(
+            self._app_mode is AppMode.DEMO
+            and self._undo_clear_buffer
+            and self.output_text == self._undo_clear_expected_current
+        )
+
+    @property
     def handedness(self) -> Handedness:
         return self._handedness
 
@@ -693,6 +723,75 @@ class MainWindow(QMainWindow):
             f"{self._active_mechanism_id.short_label} • "
             f"Tay {self._handedness.display_label} • {model_label}"
         )
+        self._camera_view.set_onboarding_guide(
+            f"{guide.title} · Tay {self._handedness.display_label}",
+            (
+                f"Hạ bút: {guide.pen_down}",
+                f"Nhấc bút: {guide.pen_up}",
+                f"Chốt ký tự: {guide.commit}",
+            ),
+        )
+
+    def _sync_code_hud(self) -> None:
+        if self._app_mode is not AppMode.DEMO:
+            self._camera_view.set_code_hud(None)
+            return
+        status: Literal["idle", "matched", "not_found"]
+        if self.lab_lookup_panel.matched_record is not None:
+            status = "matched"
+        elif self.lab_lookup_panel.is_not_found:
+            status = "not_found"
+        else:
+            status = "idle"
+        self._camera_view.set_code_hud(self._text_buffer.text, status=status)
+
+    def _show_commit_confirmation(
+        self,
+        label: str,
+        confidence: float,
+        *,
+        low_confidence: bool,
+    ) -> None:
+        hud = CommitConfirmationHud(
+            label=label,
+            confidence=confidence,
+            low_confidence=low_confidence,
+            hint="Chọn Top-3 ở đáy khung ↓" if low_confidence else "",
+        )
+        self._camera_view.set_commit_confirmation(hud)
+        self._commit_hud_timer.start(1800 if low_confidence else 1100)
+
+    def _clear_commit_confirmation(self) -> None:
+        self._commit_hud_timer.stop()
+        self._camera_view.set_commit_confirmation(None)
+
+    def _arm_text_undo(self, previous_text: str) -> None:
+        if (
+            self._app_mode is not AppMode.DEMO
+            or not previous_text
+            or previous_text == self.output_text
+        ):
+            return
+        self._undo_clear_buffer = previous_text
+        self._undo_clear_expected_current = self.output_text
+        self._undo_clear_timer.start(UNDO_CLEAR_WINDOW_MS)
+
+    def _expire_undo_clear_buffer(self) -> None:
+        self._undo_clear_timer.stop()
+        self._undo_clear_buffer = ""
+        self._undo_clear_expected_current = ""
+
+    def restore_cleared_text(self) -> bool:
+        """Restore the recently wiped/deleted output code before the soft-undo window expires."""
+        if not self.can_restore_cleared_text:
+            return False
+        restored = self._undo_clear_buffer
+        self._expire_undo_clear_buffer()
+        self._text_buffer.clear()
+        self._text_buffer.append(restored)
+        self._sync_output_text()
+        self._show_feedback(f"Đã khôi phục mã: {restored}")
+        return True
 
     def _sync_lab_lookup(
         self,
@@ -702,6 +801,7 @@ class MainWindow(QMainWindow):
         preserve_dwell_guard: bool = False,
     ) -> None:
         matched = self.lab_lookup_panel.set_query(text)
+        self._sync_code_hud()
         if self._app_mode is not AppMode.DEMO:
             self._lab_dwell.clear()
             self._camera_view.set_lab_dwell_state(None)
@@ -745,6 +845,7 @@ class MainWindow(QMainWindow):
         record = self._lab_catalog.lookup_exact(code)
         if record is None:
             return None
+        self._expire_undo_clear_buffer()
         self._invalidate_last_replacement()
         self._clear_canvas_strokes()
         self._text_buffer.clear()
@@ -757,6 +858,7 @@ class MainWindow(QMainWindow):
         """Clear the active lab lookup code and canvas strokes so a new code can be entered."""
         if self._app_mode is not AppMode.DEMO:
             return
+        self._expire_undo_clear_buffer()
         self._invalidate_last_replacement()
         if not self._text_buffer.is_empty:
             self._text_buffer.clear()
@@ -801,6 +903,7 @@ class MainWindow(QMainWindow):
     def _invalidate_last_replacement(self) -> None:
         self._can_replace_last_char = False
         self._selected_prediction_index = None
+        self._clear_commit_confirmation()
         self._refresh_low_confidence_banner()
         self._top3_dwell.clear()
         self._camera_view.set_top3_dwell_state(None)
@@ -818,6 +921,7 @@ class MainWindow(QMainWindow):
         chosen = self._last_predictions[rank_index]
         if self._text_buffer.replace_last(chosen.label):
             self._selected_prediction_index = rank_index
+            self._expire_undo_clear_buffer()
             self._sync_output_text()
             if self._top3_dwell.is_active:
                 self._top3_dwell.set_selected_index(rank_index)
@@ -826,6 +930,11 @@ class MainWindow(QMainWindow):
             except KeyError:
                 self.xai_panel.clear()
             self._show_feedback(f"Đã chọn Top-{rank_index + 1}: {chosen.label}")
+            self._show_commit_confirmation(
+                chosen.label,
+                chosen.confidence,
+                low_confidence=False,
+            )
 
     def _live_roi_aspect_ratio(self) -> float:
         roi = self._config.roi
@@ -848,9 +957,15 @@ class MainWindow(QMainWindow):
         self._last_predictions = tuple(predictions)
         self._selected_prediction_index = 0
         self._can_replace_last_char = True
+        self._expire_undo_clear_buffer()
         self._text_buffer.append(predictions[0].label)
         self._sync_output_text()
         self._refresh_low_confidence_banner()
+        self._show_commit_confirmation(
+            predictions[0].label,
+            predictions[0].confidence,
+            low_confidence=self._is_low_confidence,
+        )
 
         try:
             self.xai_panel.set_comparison(
@@ -1217,6 +1332,10 @@ class MainWindow(QMainWindow):
             self._runner_timer.start()
         else:
             self._runner_timer.stop()
+        self._clear_commit_confirmation()
+        if mode is not AppMode.DEMO:
+            self._expire_undo_clear_buffer()
+        self._sync_code_hud()
         self._update_mechanism_controls()
         self.app_mode_changed.emit(mode)
 
@@ -1350,6 +1469,12 @@ class MainWindow(QMainWindow):
         self._refresh_header_guide()
         if self._tracker is not None:
             self._tracker.set_dominant_hand(handedness)
+        dock_side: Literal["right", "left"] = "left" if handedness is Handedness.LEFT else "right"
+        lab_idle = self._lab_dwell.set_dock_side(dock_side)
+        if self._app_mode is AppMode.DEMO and self._lab_dwell.is_active:
+            self._camera_view.set_lab_dwell_state(lab_idle)
+        else:
+            self._camera_view.set_lab_dwell_state(None)
         self._reset_hand_pose()
         self.handedness_changed.emit(handedness)
 
@@ -1357,20 +1482,24 @@ class MainWindow(QMainWindow):
         """Append committed character(s) to the Demo Mode output text buffer."""
         if not text:
             return
+        self._expire_undo_clear_buffer()
         self._invalidate_last_replacement()
         self._text_buffer.append(text)
         self._sync_output_text()
 
     def backspace_character(self) -> bool:
         """Delete the last character in the output text buffer."""
+        previous_text = self.output_text
         removed = self._text_buffer.backspace()
         if removed:
             self._invalidate_last_replacement()
             self._sync_output_text()
+            self._arm_text_undo(previous_text)
         return removed
 
     def clear_output_text(self) -> None:
         """Clear all characters from the output text buffer."""
+        self._expire_undo_clear_buffer()
         self._invalidate_last_replacement()
         if self._text_buffer.is_empty:
             return
@@ -1378,14 +1507,16 @@ class MainWindow(QMainWindow):
         self._sync_output_text()
 
     def undo_last_stroke(self) -> bool:
-        """Undo the active stroke or the most recent completed stroke on the canvas."""
-        if self._interaction_mechanism is None:
-            return False
-        removed = self._interaction_mechanism.undo_last_stroke()
-        if removed:
-            self._refresh_snapshot_after_undo()
-            self._show_feedback("Đã hoàn tác 1 nét")
-        return removed
+        """Undo the active/last stroke on canvas, or restore recently deleted text when empty."""
+        if self._interaction_mechanism is not None:
+            removed = self._interaction_mechanism.undo_last_stroke()
+            if removed:
+                self._refresh_snapshot_after_undo()
+                self._show_feedback("Đã hoàn tác 1 nét")
+                return True
+        if self.can_restore_cleared_text:
+            return self.restore_cleared_text()
+        return False
 
     def clear_canvas(self) -> None:
         """Clear all active and completed strokes currently drawn on the canvas."""
@@ -1412,15 +1543,29 @@ class MainWindow(QMainWindow):
         if snap is not None and (snap.active_stroke or snap.completed_strokes):
             self.clear_canvas()
             return True
+        deleted_char = self.output_text[-1] if self.output_text else ""
         removed = self.backspace_character()
         if removed:
-            self._show_feedback("Đã xóa 1 ký tự")
+            if self._app_mode is AppMode.DEMO and deleted_char:
+                self._show_feedback(
+                    f"Đã xóa '{deleted_char}' — giữ Undo để khôi phục",
+                    duration_ms=UNDO_CLEAR_WINDOW_MS,
+                )
+            else:
+                self._show_feedback("Đã xóa 1 ký tự")
         return removed
 
     def clear_all_input(self) -> None:
         """Clear all strokes, output text, and lab lookup state."""
+        cleared_text = self.output_text
         if self._app_mode is AppMode.DEMO:
             self.start_new_lab_lookup(preserve_dwell_guard=True)
+            if cleared_text:
+                self._arm_text_undo(cleared_text)
+                self._show_feedback(
+                    "Đã xóa mã — giữ Undo để khôi phục",
+                    duration_ms=UNDO_CLEAR_WINDOW_MS,
+                )
             return
         self._clear_canvas_strokes()
         self.clear_output_text()
@@ -1491,6 +1636,11 @@ class MainWindow(QMainWindow):
         raw_pose = classify_hand_pose(result.landmarks, aspect_ratio=self._frame_aspect_ratio)
         stable_pose = self._pose_debouncer.update(raw_pose, result.timestamp)
         self._set_hand_pose(stable_pose)
+        distance_status = classify_hand_distance(
+            result.landmarks,
+            aspect_ratio=self._frame_aspect_ratio,
+        )
+        self._set_hand_distance(distance_status)
 
         hover_roi = result.roi_point if result.state is TrackingState.HOVER else None
         dwell_suppress = False
@@ -1543,8 +1693,11 @@ class MainWindow(QMainWindow):
                 dwell_suppress or top3_suppress or lab_suppress or not runner_ink_enabled
             ),
         )
-        if snapshot.state is InteractionState.INKING and self._can_replace_last_char:
-            self._invalidate_last_replacement()
+        if snapshot.state is InteractionState.INKING:
+            if self._can_replace_last_char:
+                self._invalidate_last_replacement()
+            self._clear_commit_confirmation()
+            self._expire_undo_clear_buffer()
         self._publish_interaction_snapshot(snapshot)
 
         if snapshot.committed_sample is not None:
@@ -1648,9 +1801,14 @@ class MainWindow(QMainWindow):
         self._pose_label.setText(f"Dáng tay: {pose.display_label}")
         self._camera_view.set_hand_pose(pose)
 
+    def _set_hand_distance(self, status: HandDistanceStatus) -> None:
+        self._hand_distance = status
+        self._camera_view.set_hand_distance(status)
+
     def _reset_hand_pose(self) -> None:
         self._pose_debouncer.reset()
         self._set_hand_pose(HandPose.UNKNOWN)
+        self._set_hand_distance(HandDistanceStatus.UNKNOWN)
 
     def _reset_interaction_state(self) -> None:
         if self._interaction_mechanism is not None:
@@ -1804,6 +1962,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent | None) -> None:
         self._feedback_timer.stop()
+        self._undo_clear_timer.stop()
+        self._commit_hud_timer.stop()
         self._runner_timer.stop()
         self.experiment_runner_widget.stop_timers()
         self.stop_camera()

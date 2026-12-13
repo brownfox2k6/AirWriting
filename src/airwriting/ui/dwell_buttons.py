@@ -7,11 +7,12 @@ charging, one-shot latching, and ``suppress_ink`` zones can be unit-tested deter
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
 _FLOAT_EPSILON = 1e-9
+DEFAULT_CLEAR_ALL_DWELL_S: float = 0.95
 
 
 def _is_finite_number(value: float) -> bool:
@@ -38,6 +39,7 @@ class DwellButtonRegion:
     y_min: float
     x_max: float
     y_max: float
+    dwell_duration_s: float | None = None
 
     def __post_init__(self) -> None:
         if not self.button_id.strip():
@@ -49,6 +51,12 @@ class DwellButtonRegion:
             raise ValueError(f"Button coordinates must be finite: {coords}")
         if not (0.0 <= self.x_min < self.x_max <= 1.0 and 0.0 <= self.y_min < self.y_max <= 1.0):
             raise ValueError(f"Invalid ROI button bounds: {coords}")
+        if self.dwell_duration_s is not None and (
+            not _is_finite_number(self.dwell_duration_s) or float(self.dwell_duration_s) <= 0.0
+        ):
+            raise ValueError(
+                f"dwell_duration_s must be positive when set, got {self.dwell_duration_s!r}"
+            )
 
     def contains(self, x: float, y: float) -> bool:
         """Return True if ROI-normalized ``(x, y)`` lies within this button."""
@@ -87,6 +95,11 @@ def default_dwell_buttons() -> tuple[DwellButtonRegion, ...]:
     )
 
 
+def default_demo_dwell_durations() -> dict[str, float]:
+    """Return risk-tiered per-button dwell overrides for Demo Mode controls."""
+    return {DwellButtonId.CLEAR_ALL: DEFAULT_CLEAR_ALL_DWELL_S}
+
+
 @dataclass(frozen=True)
 class DwellButtonState:
     """Immutable per-frame dwell button snapshot emitted for UI rendering and ink gating."""
@@ -107,12 +120,21 @@ class DwellButtonController:
         regions: Sequence[DwellButtonRegion] | None = None,
         *,
         dwell_duration_s: float = 0.5,
+        per_button_durations: Mapping[str, float] | None = None,
         cooldown_s: float = 0.25,
         button_zone_y_min: float = 0.0,
         button_zone_y_max: float | None = None,
     ) -> None:
         if not _is_finite_number(dwell_duration_s) or dwell_duration_s <= 0.0:
             raise ValueError(f"dwell_duration_s must be positive, got {dwell_duration_s}")
+        validated_durations: dict[str, float] = {}
+        if per_button_durations is not None:
+            for btn_id, dur in per_button_durations.items():
+                if not _is_finite_number(dur) or float(dur) <= 0.0:
+                    raise ValueError(
+                        f"per_button_durations[{btn_id!r}] must be positive, got {dur!r}"
+                    )
+                validated_durations[str(btn_id)] = float(dur)
         if not _is_finite_number(cooldown_s) or cooldown_s < 0.0:
             raise ValueError(f"cooldown_s must be non-negative, got {cooldown_s}")
         if not _is_finite_number(button_zone_y_min) or not (0.0 <= button_zone_y_min < 1.0):
@@ -139,6 +161,7 @@ class DwellButtonController:
 
         self._regions: tuple[DwellButtonRegion, ...] = resolved
         self._dwell_duration_s: float = float(dwell_duration_s)
+        self._per_button_durations: dict[str, float] = validated_durations
         self._cooldown_s: float = float(cooldown_s)
         self._button_zone_y_min: float = float(button_zone_y_min)
         self._button_zone_y_max: float = zone_y_max
@@ -155,7 +178,16 @@ class DwellButtonController:
 
     @property
     def dwell_duration_s(self) -> float:
-        """Hold duration in seconds required to trigger a button."""
+        """Default hold duration in seconds required to trigger a button."""
+        return self._dwell_duration_s
+
+    def duration_for(self, button_id: str) -> float:
+        """Return the resolved dwell duration in seconds for ``button_id``."""
+        if button_id in self._per_button_durations:
+            return self._per_button_durations[button_id]
+        for region in self._regions:
+            if region.button_id == button_id and region.dwell_duration_s is not None:
+                return float(region.dwell_duration_s)
         return self._dwell_duration_s
 
     @property
@@ -265,7 +297,8 @@ class DwellButtonController:
             return self._state(hovered_id=hit.button_id, progress=0.0, suppress_ink=True)
 
         elapsed = max(0.0, timestamp_s - self._entered_at)
-        if elapsed + _FLOAT_EPSILON >= self._dwell_duration_s:
+        required_s = self.duration_for(hit.button_id)
+        if elapsed + _FLOAT_EPSILON >= required_s:
             self._latched_id = hit.button_id
             self._last_triggered_at = timestamp_s
             return self._state(
@@ -276,7 +309,7 @@ class DwellButtonController:
                 suppress_ink=True,
             )
 
-        progress = min(1.0, elapsed / self._dwell_duration_s)
+        progress = min(1.0, elapsed / required_s)
         return self._state(hovered_id=hit.button_id, progress=progress, suppress_ink=True)
 
 

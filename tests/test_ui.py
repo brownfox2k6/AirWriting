@@ -3273,3 +3273,416 @@ def test_camera_view_feedback_banner_expands_and_wraps_for_mobilenet_switch_mess
     finally:
         window.close()
         qt_app.processEvents()
+
+
+def test_p1_hud_risk_tiered_dwell_soft_undo_handedness_dock_and_onboarding_distance(
+    qt_app: QCoreApplication,
+) -> None:
+    from PyQt6.QtWidgets import QPushButton
+
+    from airwriting.core.tracking import TrackingResult
+    from airwriting.core.trajectory import CharacterSample
+    from airwriting.interaction.hand_pose import HandDistanceStatus
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.dwell_buttons import DEFAULT_CLEAR_ALL_DWELL_S, DwellButtonId
+
+    class SequencedRecognizer:
+        def __init__(self, responses: list[list[Prediction]]) -> None:
+            self._responses = list(responses)
+
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample, k
+            return self._responses.pop(0)
+
+    def _hand(
+        *,
+        handedness: Handedness = Handedness.RIGHT,
+        tip_xy: tuple[float, float] = (0.50, 0.50),
+        scale: float = 1.0,
+    ) -> list[tuple[float, float, float]]:
+        del handedness
+        base = _pose_hand(Handedness.RIGHT, index=True)
+        cx, cy = base.landmarks[0][0], base.landmarks[0][1]
+        pts = [(cx + (x - cx) * scale, cy + (y - cy) * scale, z) for x, y, z in base.landmarks]
+        pts[INDEX_FINGER_TIP] = (tip_xy[0], tip_xy[1], 0.0)
+        return pts
+
+    recognizer = SequencedRecognizer(
+        [
+            [Prediction("A", 94.0), Prediction("4", 4.0), Prediction("R", 2.0)],
+            [Prediction("3", 58.0), Prediction("8", 25.0), Prediction("B", 17.0)],
+        ]
+    )
+    config = load_config()
+    window = MainWindow(
+        config,
+        frame_source_factory=lambda: RepeatingFrameSource(open_ok=True, width=640, height=480),
+        recognizer=recognizer,
+        auto_start=True,
+    )
+    window.show()
+    qt_app.processEvents()
+    try:
+        assert pump_until(qt_app, lambda: window.camera_view.video_rect() is not None)
+
+        # 1. Default Demo Mode still preserves minimalist chrome (1 button & >=70% viewport).
+        assert [btn for btn in window.findChildren(QPushButton) if btn.isVisible()] == [
+            window.facilitator_drawer_button
+        ]
+        assert window.camera_view.width() / max(1, window.width()) >= 0.70
+
+        # 2. Onboarding guide is visible when OUT_OF_RANGE, showing active mechanism M3.
+        assert window.camera_view.is_onboarding_visible is True
+        assert "M3" in window.camera_view.onboarding_title
+        window.camera_view.grab()
+
+        # Enters ROI with optimal palm scale -> onboarding auto-hides, distance = OPTIMAL.
+        optimal_pts = tuple(_hand(tip_xy=(0.50, 0.50), scale=1.0))
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.50, 0.50),
+                frame_point=(0.50, 0.50),
+                roi_point=(0.50, 0.50),
+                landmarks=optimal_pts,
+                timestamp=1.0,
+            )
+        )
+        assert window.camera_view.is_onboarding_visible is False
+        assert window.hand_distance is HandDistanceStatus.OPTIMAL
+        assert window.camera_view.hand_distance is HandDistanceStatus.OPTIMAL
+
+        # Far & close palm scale updates distance indicator properly.
+        far_pts = tuple(_hand(tip_xy=(0.50, 0.50), scale=0.45))
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.50, 0.50),
+                frame_point=(0.50, 0.50),
+                roi_point=(0.50, 0.50),
+                landmarks=far_pts,
+                timestamp=1.1,
+            )
+        )
+        assert window.hand_distance is HandDistanceStatus.TOO_FAR
+
+        close_pts = tuple(_hand(tip_xy=(0.50, 0.50), scale=2.3))
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.50, 0.50),
+                frame_point=(0.50, 0.50),
+                roi_point=(0.50, 0.50),
+                landmarks=close_pts,
+                timestamp=1.2,
+            )
+        )
+        assert window.hand_distance is HandDistanceStatus.TOO_CLOSE
+
+        # 3. Cursor badge near right ROI boundary auto-flips left inside active_roi_rect.
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.82, 0.50),
+                frame_point=(0.82, 0.50),
+                roi_point=(0.98, 0.50),
+                landmarks=optimal_pts,
+                timestamp=1.3,
+            )
+        )
+        window.camera_view.grab()
+        roi_rect = window.camera_view.active_roi_rect()
+        cursor_rect = window.camera_view.cursor_badge_rect
+        assert roi_rect is not None and cursor_rect is not None
+        assert roi_rect.x <= cursor_rect.x < cursor_rect.right <= roi_rect.right
+
+        # 4. Commit 'A' (94%) -> emerald HUD confirmation + 4-slot HUD shows "A".
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.40, 0.40),
+                frame_point=(0.40, 0.40),
+                roi_point=(0.35, 0.40),
+                landmarks=optimal_pts,
+                timestamp=1.4,
+            )
+        )
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.65, 0.60),
+                landmarks=optimal_pts,
+                timestamp=1.5,
+            )
+        )
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.65, 0.60),
+                landmarks=optimal_pts,
+                timestamp=1.55,
+            )
+        )
+        QTest.keyPress(window, Qt.Key.Key_Return)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.65, 0.60),
+                landmarks=optimal_pts,
+                timestamp=1.6,
+            )
+        )
+        assert window.output_text == "A"
+        assert window.camera_view.hud_code_text == "A"
+        assert window.camera_view.hud_code_status == "idle"
+        assert window.camera_view.commit_confirmation is not None
+        assert window.camera_view.commit_confirmation.label == "A"
+        assert window.camera_view.commit_confirmation.low_confidence is False
+        assert window.camera_view.code_hud_rect() is not None
+        assert window.camera_view.commit_confirmation_rect() is not None
+
+        # Starting next stroke (INKING) immediately dismisses commit confirmation HUD.
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.45, 0.45),
+                frame_point=(0.45, 0.45),
+                roi_point=(0.40, 0.45),
+                landmarks=optimal_pts,
+                timestamp=1.7,
+            )
+        )
+        assert window.camera_view.commit_confirmation is None
+
+        # Finish second stroke ('3', 58% low confidence) -> amber HUD with Top-3 hint.
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.65, 0.65),
+                landmarks=optimal_pts,
+                timestamp=1.8,
+            )
+        )
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.65, 0.65),
+                landmarks=optimal_pts,
+                timestamp=1.85,
+            )
+        )
+        QTest.keyPress(window, Qt.Key.Key_Return)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.65, 0.65),
+                landmarks=optimal_pts,
+                timestamp=1.9,
+            )
+        )
+        assert window.output_text == "A3"
+        assert window.camera_view.commit_confirmation is not None
+        assert window.camera_view.commit_confirmation.low_confidence is True
+        assert "Top-3" in window.camera_view.commit_confirmation.hint
+
+        # 5. Handedness switch LEFT mirrors Lab Autocomplete cards to left ROI edge and back.
+        assert window.lab_dwell_controller.dock_side == "right"
+        window.set_handedness(Handedness.LEFT)
+        assert window.lab_dwell_controller.dock_side == "left"
+        left_lab = window.camera_view.lab_dwell_state
+        assert left_lab is not None and left_lab.button_state is not None
+        assert all(reg.x_max <= 0.25 for reg in left_lab.button_state.regions)
+        window.camera_view.grab()
+
+        window.set_handedness(Handedness.RIGHT)
+        assert window.lab_dwell_controller.dock_side == "right"
+        right_lab = window.camera_view.lab_dwell_state
+        assert right_lab is not None and right_lab.button_state is not None
+        assert all(reg.x_min >= 0.75 for reg in right_lab.button_state.regions)
+
+        # 6. Complete matched code 'A3K8' -> HUD shows matched, risk-tiered CLEAR_ALL=0.95s,
+        #    and soft-undo restores wiped code within window.
+        window.append_character("K8")
+        assert window.camera_view.commit_confirmation is None
+        assert window.camera_view.hud_code_text == "A3K8"
+        assert window.camera_view.hud_code_status == "matched"
+        assert (
+            window._dwell_buttons.duration_for(DwellButtonId.CLEAR_ALL) == DEFAULT_CLEAR_ALL_DWELL_S
+        )
+        assert window._dwell_buttons.duration_for(DwellButtonId.UNDO) == 0.5
+
+        window.clear_all_input()
+        assert window.output_text == ""
+        assert window.camera_view.commit_confirmation is None
+        assert window.can_restore_cleared_text is True
+        assert "khôi phục" in window.feedback_message.lower()
+
+        # Feedback banner + TOO_CLOSE active together must not bleed green brush onto corner badges.
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.50, 0.50),
+                frame_point=(0.50, 0.50),
+                roi_point=(0.50, 0.50),
+                landmarks=close_pts,
+                timestamp=2.0,
+            )
+        )
+        badge_img = window.camera_view.grab().toImage()
+        win_v_rect = window.camera_view.video_rect()
+        assert win_v_rect is not None
+        pose_corner = badge_img.pixelColor(win_v_rect.x + 10, win_v_rect.bottom - 28)
+        dist_corner = badge_img.pixelColor(win_v_rect.right - 10, win_v_rect.bottom - 28)
+        assert pose_corner.green() < 100
+        assert dist_corner.green() < 100
+
+        assert window.undo_last_stroke() is True
+        assert window.output_text == "A3K8"
+        assert window.can_restore_cleared_text is False
+
+        # Switching mode hides Demo HUD cleanly.
+        window.experiment_mode_button.click()
+        qt_app.processEvents()
+        assert window.camera_view.hud_code_text is None
+        window.demo_mode_button.click()
+        qt_app.processEvents()
+        assert window.camera_view.hud_code_text == "A3K8"
+    finally:
+        window.close()
+        qt_app.processEvents()
+    assert not window._commit_hud_timer.isActive()
+    assert not window._undo_clear_timer.isActive()
+
+
+def test_demo_mode_backspace_soft_undo_recovery_and_isolation(
+    qt_app: QCoreApplication,
+) -> None:
+    from airwriting.core.tracking import TrackingResult
+
+    config = load_config()
+    window = MainWindow(config, auto_start=False)
+    window.show()
+    qt_app.processEvents()
+    try:
+        window.append_character("A3K8")
+        assert window.output_text == "A3K8"
+
+        # 1. Deleting '8' in Demo Mode arms 4s soft-undo with descriptive feedback.
+        assert window.delete_character_or_clear_canvas() is True
+        assert window.output_text == "A3K"
+        assert window.can_restore_cleared_text is True
+        assert "Đã xóa '8'" in window.feedback_message
+        assert "khôi phục" in window.feedback_message.lower()
+
+        # Calling undo_last_stroke on an empty canvas restores "A3K8" and matched HUD status.
+        assert window.undo_last_stroke() is True
+        assert window.output_text == "A3K8"
+        assert window.camera_view.hud_code_status == "matched"
+        assert window.can_restore_cleared_text is False
+
+        # 2. Expired soft-undo buffer does not resurrect deleted character.
+        assert window.delete_character_or_clear_canvas() is True
+        assert window.output_text == "A3K"
+        window._expire_undo_clear_buffer()
+        assert window.can_restore_cleared_text is False
+        assert window.undo_last_stroke() is False
+        assert window.output_text == "A3K"
+
+        # 3. Starting INKING expires armed text-undo and keeps stroke-undo priority.
+        window.append_character("8")
+        assert window.delete_character_or_clear_canvas() is True
+        assert window.output_text == "A3K"
+        assert window.can_restore_cleared_text is True
+
+        # Bring fingertip inside ROI (HOVER) before pressing Space so M3 arms eligibility.
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.45, 0.45),
+                frame_point=(0.45, 0.45),
+                roi_point=(0.45, 0.45),
+                landmarks=None,
+                timestamp=0.9,
+            )
+        )
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.45, 0.45),
+                frame_point=(0.45, 0.45),
+                roi_point=(0.45, 0.45),
+                landmarks=None,
+                timestamp=1.0,
+            )
+        )
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.60, 0.60),
+                landmarks=None,
+                timestamp=1.1,
+            )
+        )
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        snap = window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.60, 0.60),
+                landmarks=None,
+                timestamp=1.15,
+            )
+        )
+        assert snap is not None and len(snap.completed_strokes) == 1
+        assert window.can_restore_cleared_text is False
+        assert window.undo_last_stroke() is True
+        assert window.output_text == "A3K"
+        assert window.undo_last_stroke() is False
+
+        # 4. Deleting outside Demo Mode never arms Demo soft-undo recovery.
+        window.collector_mode_button.click()
+        qt_app.processEvents()
+        assert window.delete_character_or_clear_canvas() is True
+        assert window.output_text == "A3"
+        assert window.can_restore_cleared_text is False
+        assert window.undo_last_stroke() is False
+    finally:
+        window.close()
+        qt_app.processEvents()

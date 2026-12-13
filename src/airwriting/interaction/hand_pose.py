@@ -26,6 +26,27 @@ _FINGER_TRIPLETS: tuple[tuple[int, int, int], ...] = (
 )
 
 _EPS = 1e-6
+PALM_SCALE_TOO_FAR_MAX: float = 0.10
+PALM_SCALE_TOO_CLOSE_MIN: float = 0.30
+
+
+class HandDistanceStatus(StrEnum):
+    """Categorical 3D hand-to-camera distance guidance derived from palm scale."""
+
+    UNKNOWN = "unknown"
+    TOO_FAR = "too_far"
+    OPTIMAL = "optimal"
+    TOO_CLOSE = "too_close"
+
+    @property
+    def display_label(self) -> str:
+        labels = {
+            HandDistanceStatus.UNKNOWN: "Chưa thấy tay",
+            HandDistanceStatus.TOO_FAR: "Quá xa — đưa tay lại gần",
+            HandDistanceStatus.OPTIMAL: "Khoảng cách chuẩn",
+            HandDistanceStatus.TOO_CLOSE: "Quá gần — lùi tay ra chút",
+        }
+        return labels[self]
 
 
 class HandPose(StrEnum):
@@ -103,25 +124,79 @@ def _classify_thumb(landmarks: Sequence[Landmark3D], palm_scale: float) -> bool 
     return None
 
 
+def _is_positive_finite(value: float) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+        and float(value) > 0.0
+    )
+
+
+def _to_isotropic_landmarks(
+    landmarks: Sequence[Landmark3D],
+    aspect_ratio: float,
+) -> Sequence[Landmark3D]:
+    if aspect_ratio == 1.0:
+        return landmarks
+    return [(x * aspect_ratio, y, z * aspect_ratio) for x, y, z in landmarks]
+
+
+def compute_palm_scale(
+    landmarks: Sequence[Landmark3D] | None,
+    *,
+    aspect_ratio: float = 1.0,
+) -> float | None:
+    """Compute isotropic wrist-to-middle-MCP distance as a normalized 3D palm scale proxy."""
+    if not _is_positive_finite(aspect_ratio):
+        raise ValueError(f"aspect_ratio must be > 0.0, got {aspect_ratio}")
+    if landmarks is None or len(landmarks) != EXPECTED_HAND_LANDMARKS:
+        return None
+    isotropic = _to_isotropic_landmarks(landmarks, aspect_ratio)
+    palm_scale = _dist3d(isotropic[WRIST], isotropic[MIDDLE_MCP])
+    if palm_scale < _EPS:
+        return None
+    return float(palm_scale)
+
+
+def classify_hand_distance(
+    landmarks: Sequence[Landmark3D] | None,
+    *,
+    aspect_ratio: float = 1.0,
+    too_far_max: float = PALM_SCALE_TOO_FAR_MAX,
+    too_close_min: float = PALM_SCALE_TOO_CLOSE_MIN,
+) -> HandDistanceStatus:
+    """Classify hand-to-camera proximity from 3D landmarks (`TOO_FAR`, `OPTIMAL`, `TOO_CLOSE`)."""
+    if (
+        not _is_positive_finite(too_far_max)
+        or not _is_positive_finite(too_close_min)
+        or float(too_far_max) >= float(too_close_min)
+    ):
+        raise ValueError(
+            "Thresholds must satisfy 0.0 < too_far_max < too_close_min, "
+            f"got too_far_max={too_far_max!r}, too_close_min={too_close_min!r}"
+        )
+    scale = compute_palm_scale(landmarks, aspect_ratio=aspect_ratio)
+    if scale is None:
+        return HandDistanceStatus.UNKNOWN
+    if scale < float(too_far_max):
+        return HandDistanceStatus.TOO_FAR
+    if scale > float(too_close_min):
+        return HandDistanceStatus.TOO_CLOSE
+    return HandDistanceStatus.OPTIMAL
+
+
 def classify_hand_pose(
     landmarks: Sequence[Landmark3D] | None,
     *,
     aspect_ratio: float = 1.0,
 ) -> HandPose:
     """Classify 21 MediaPipe 3D landmarks into `ONE_FINGER`, `TWO_FINGERS`, `OPEN_PALM`."""
-    if aspect_ratio <= 0.0:
-        raise ValueError(f"aspect_ratio must be > 0.0, got {aspect_ratio}")
-    if landmarks is None or len(landmarks) != EXPECTED_HAND_LANDMARKS:
+    palm_scale = compute_palm_scale(landmarks, aspect_ratio=aspect_ratio)
+    if palm_scale is None or landmarks is None:
         return HandPose.UNKNOWN
 
-    isotropic: Sequence[Landmark3D] = (
-        [(x * aspect_ratio, y, z * aspect_ratio) for x, y, z in landmarks]
-        if aspect_ratio != 1.0
-        else landmarks
-    )
-    palm_scale = _dist3d(isotropic[WRIST], isotropic[MIDDLE_MCP])
-    if palm_scale < _EPS:
-        return HandPose.UNKNOWN
+    isotropic = _to_isotropic_landmarks(landmarks, aspect_ratio)
 
     index_ext, middle_ext, ring_ext, pinky_ext = (
         _classify_finger(isotropic, mcp, pip, tip, palm_scale) for mcp, pip, tip in _FINGER_TRIPLETS

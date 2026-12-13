@@ -401,3 +401,50 @@ def test_lab_lookup_panel_touchless_only_renders_4_char_slots_and_zero_buttons(
     assert [lbl.text() for lbl in panel.code_slot_labels] == ["_", "_", "_", "_"]
     assert visible_buttons() == []
     panel.close()
+
+
+def test_lab_dwell_controller_mirrors_left_right_dock_side_by_handedness() -> None:
+    """dock_side='left' moves cards & suppress zone to left ROI edge without blocking right ink."""
+    from airwriting.ui.lab_lookup import (
+        LAB_DWELL_LEFT_X_MAX,
+        LAB_DWELL_LEFT_X_MIN,
+        LAB_DWELL_X_MIN,
+        LAB_NEW_LOOKUP_BUTTON_ID,
+        LabLookupDwellController,
+    )
+
+    catalog = LabCatalog.from_json()
+    suggestions = catalog.suggest_by_prefix("A", limit=3)
+
+    ctrl = LabLookupDwellController(dwell_duration_s=0.5, dock_side="left")
+    assert ctrl.dock_side == "left"
+    state_left = ctrl.set_suggestions(suggestions)
+    assert state_left.button_state is not None
+    for region in state_left.button_state.regions:
+        assert LAB_DWELL_LEFT_X_MIN <= region.x_min < region.x_max <= LAB_DWELL_LEFT_X_MAX
+
+    # Right writing edge (x=0.88) stays ink-free when docked left; left strip suppresses ink
+    assert ctrl.update((0.88, 0.30), timestamp_s=0.10).suppress_ink is False
+    left_r0 = state_left.button_state.regions[0]
+    lx, ly = (left_r0.x_min + left_r0.x_max) / 2.0, (left_r0.y_min + left_r0.y_max) / 2.0
+    assert ctrl.update((lx, ly), timestamp_s=0.20).suppress_ink is True
+
+    # Switching dynamically to right edge relocates active suggestion cards seamlessly
+    state_right = ctrl.set_dock_side("right")
+    assert ctrl.dock_side == "right"
+    assert state_right.button_state is not None
+    for region in state_right.button_state.regions:
+        assert region.x_min >= LAB_DWELL_X_MIN
+
+    # 'Tra mã mới' button also mirrors back to left edge when switched back to left
+    ctrl.set_new_lookup_only()
+    nl_left = ctrl.set_dock_side("left")
+    assert nl_left.button_state is not None
+    nl_region = nl_left.button_state.regions[0]
+    assert nl_region.button_id == LAB_NEW_LOOKUP_BUTTON_ID
+    assert LAB_DWELL_LEFT_X_MIN <= nl_region.x_min < nl_region.x_max <= LAB_DWELL_LEFT_X_MAX
+
+    with pytest.raises(ValueError):
+        LabLookupDwellController(dock_side="top")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        ctrl.set_dock_side("bottom")  # type: ignore[arg-type]
