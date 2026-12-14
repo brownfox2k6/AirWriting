@@ -40,7 +40,7 @@ class DemoMechanismId(StrEnum):
     @property
     def short_label(self) -> str:
         labels = {
-            DemoMechanismId.M1: "M1 Dwell",
+            DemoMechanismId.M1: "M1 Giữ",
             DemoMechanismId.M2: "M2 Cử chỉ",
             DemoMechanismId.M3: "M3 Space",
         }

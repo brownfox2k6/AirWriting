@@ -291,9 +291,9 @@ class MainWindow(QMainWindow):
         self._commit_hud_timer.timeout.connect(self._clear_commit_confirmation)
 
         # Hot-swappable M1/M2/M3 mechanism controls, dynamic guide & collapsible threshold tuner
-        self.m1_button = QPushButton("M1 Giữ", parent=self)
-        self.m2_button = QPushButton("M2 Cử chỉ", parent=self)
-        self.m3_button = QPushButton("M3 Space", parent=self)
+        self.m1_button = QPushButton(DemoMechanismId.M1.short_label, parent=self)
+        self.m2_button = QPushButton(DemoMechanismId.M2.short_label, parent=self)
+        self.m3_button = QPushButton(DemoMechanismId.M3.short_label, parent=self)
         self._mechanism_buttons: dict[DemoMechanismId, QPushButton] = {
             DemoMechanismId.M1: self.m1_button,
             DemoMechanismId.M2: self.m2_button,

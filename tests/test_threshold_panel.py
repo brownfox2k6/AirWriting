@@ -50,6 +50,7 @@ def test_get_mechanism_guide_exposes_distinct_vietnamese_instructions() -> None:
     assert "0.40s" in m2_custom.commit
 
     # Single-line compact hint reflects active thresholds without newlines
+    assert DemoMechanismId.M1.short_label == "M1 Giữ"
     for mech_id, guide in guides.items():
         hint = guide.compact_hint()
         assert "\n" not in hint

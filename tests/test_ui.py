@@ -1404,6 +1404,8 @@ def test_main_window_hot_switches_m1_m2_m3_updates_guide_and_resets_canvas(
     window.m1_button.click()
     assert window.active_mechanism_id is DemoMechanismId.M1
     assert isinstance(window.interaction_mechanism, M1DwellMechanism)
+    assert window.m1_button.text() == "M1 Giữ"
+    assert window.m1_button.text() in window.mechanism_badge_label.text()
     assert window.camera_view._show_hand_pose_badge is False
     assert window.interaction_snapshot is None
     assert window.camera_view.interaction_snapshot is None
@@ -3091,6 +3093,14 @@ def test_main_window_experiment_runner_gui_session_initializer_and_expanded_layo
 
         assert window.experiment_session() is None
         assert runner.session_setup_bar.isVisible() is True
+        setup_css = runner.session_setup_bar.styleSheet()
+        rest_css = runner.rest_banner.styleSheet()
+        assert runner.session_setup_bar.objectName() == "sessionSetupBar"
+        assert runner.rest_banner.objectName() == "restBanner"
+        assert "QFrame#sessionSetupBar" in setup_css
+        assert "palette(" not in setup_css
+        assert "QFrame#restBanner" in rest_css
+        assert "QFrame {" not in setup_css and "QFrame {" not in rest_css
         assert runner.start_button.isEnabled() is False
         assert window.is_experiment_expanded is False
         assert window.camera_view.isVisible() is True

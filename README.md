@@ -76,7 +76,7 @@ python -m airwriting --camera-index 0 --config config/default_config.json
 
 Thanh công cụ trên cùng cho phép chuyển đổi nhanh giữa **3 chế độ làm việc** và tay thuận (**Phải / Trái**):
 
-1. **Demo Mode**: Hoán đổi nóng `M1 Dwell` / `M2 Cử chỉ` / `M3 Space`, mở bảng **Tinh chỉnh ngưỡng**, viết mã hóa chất/mẫu/thiết bị để tra cứu trên `config/lab_catalog.json`, đối chiếu quỹ đạo ở ô **XAI**, và dùng các nút Dwell ảo ở vành đai ngoài (`Lùi nét`, `Xóa chữ`, `Xóa mã`, `Sao chép`).
+1. **Demo Mode**: Hoán đổi nóng `M1 Giữ` / `M2 Cử chỉ` / `M3 Space`, mở bảng **Tinh chỉnh ngưỡng**, viết mã hóa chất/mẫu/thiết bị để tra cứu trên `config/lab_catalog.json`, đối chiếu quỹ đạo ở ô **XAI**, và dùng các nút Dwell ảo ở vành đai ngoài (`Lùi nét`, `Xóa chữ`, `Xóa mã`, `Sao chép`).
    - Phím tắt: `Space` (giữ để viết ở M3), `Enter` (chốt ký tự ở M3), `1`/`2`/`3` (chọn nhanh ứng viên Top-3), `Ctrl+Z` (Undo 1 nét), `Esc` (Clear chữ), `Backspace` (xóa ký tự cuối), `Ctrl+Shift+C` (Copy chuỗi).
 2. **Thu thập dữ liệu (`Data Collector`)**: Ghi mẫu quỹ đạo JSON chuẩn hóa ROI theo mã người viết ẩn danh (`W01`, `W02`, ...) vào `data/raw/` (không lưu ảnh hay video).
 3. **Experiment Runner**: Chạy phiên thực nghiệm đối chứng theo mã người tham gia (`P01–P12`), tự động khóa cơ chế theo từng block và xuất CSV telemetry + phiếu hỏi.

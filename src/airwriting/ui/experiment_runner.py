@@ -36,6 +36,7 @@ from airwriting.ui.questionnaire_forms import (
     SusRankingFormWidget,
     SusRankingSubmission,
 )
+from airwriting.ui.theme import ACCENT_HOVER, BG_ELEVATED, BORDER_SUBTLE
 
 
 def format_countdown_mmss(seconds: float) -> str:
@@ -216,10 +217,11 @@ class ExperimentRunnerWidget(QWidget):
 
         # Session CSV folder initializer (visible in SETUP / FINISHED or when unconfigured)
         self.session_setup_bar = QFrame(self)
+        self.session_setup_bar.setObjectName("sessionSetupBar")
         self.session_setup_bar.setFrameShape(QFrame.Shape.StyledPanel)
         self.session_setup_bar.setStyleSheet(
-            "QFrame { background-color: palette(alternate-base); "
-            "border: 1px solid palette(mid); border-radius: 6px; padding: 6px; }"
+            f"QFrame#sessionSetupBar {{ background-color: {BG_ELEVATED}; "
+            f"border: 1px solid {BORDER_SUBTLE}; border-radius: 6px; padding: 6px; }}"
         )
         dir_label = QLabel("Thư mục lưu CSV:", self.session_setup_bar)
         self.output_dir_input = QLineEdit(
@@ -320,11 +322,12 @@ class ExperimentRunnerWidget(QWidget):
         # Page 2: POST_BLOCK / REST_NEXT_BLOCK (countdown + inline skip confirm + Borg/NASA-TLX)
         self._post_block_page = QWidget(self)
         self.rest_banner = QFrame(self._post_block_page)
+        self.rest_banner.setObjectName("restBanner")
         self.rest_banner.setFrameShape(QFrame.Shape.StyledPanel)
         self.rest_banner.setStyleSheet(
-            "QFrame { background-color: #1e293b; border: 1px solid #38bdf8; "
-            "border-radius: 6px; padding: 6px; } "
-            "QLabel { color: #e0f2fe; font-weight: bold; }"
+            f"QFrame#restBanner {{ background-color: {BG_ELEVATED}; "
+            f"border: 1px solid {ACCENT_HOVER}; border-radius: 6px; padding: 6px; }} "
+            "QLabel { color: #E0F2FE; font-weight: bold; }"
         )
         self.rest_countdown_label = QLabel("Nghỉ giữa block: 02:00", self.rest_banner)
         self.rest_countdown_label.setWordWrap(True)
