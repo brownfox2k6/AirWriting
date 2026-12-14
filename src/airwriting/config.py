@@ -82,6 +82,7 @@ class M1DwellConfig:
 class M2GestureConfig:
     debounce_s: float
     commit_hold_s: float
+    commit_timeout_s: float
 
 
 @dataclass(frozen=True)
@@ -189,7 +190,7 @@ def _validate_config(config: AppConfig) -> None:
         raise ConfigValidationError(f"Invalid M1 dwell thresholds: {m1}")
 
     m2 = config.m2_gesture
-    if m2.debounce_s < 0.0 or m2.commit_hold_s <= 0.0:
+    if m2.debounce_s < 0.0 or m2.commit_hold_s <= 0.0 or m2.commit_timeout_s <= 0.0:
         raise ConfigValidationError(f"Invalid M2 gesture thresholds: {m2}")
 
     m3 = config.m3_spacebar

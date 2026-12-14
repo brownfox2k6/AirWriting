@@ -5,168 +5,240 @@
       "name": "Acetone PA 99.5%",
       "category": "Dung môi hữu cơ",
       "location": "Tủ chống cháy F1 - Kệ 1",
-      "safety_note": "Hơi dễ bắt lửa và gây kích ứng mắt; luôn đeo kính bảo hộ và găng tay nitrile."
+      "safety_note": "Hơi dễ bắt lửa và gây kích ứng mắt; luôn đeo kính bảo hộ và găng tay nitrile.",
+      "hazard_level": "danger",
+      "ppe_required": "Găng nitrile · Kính bảo hộ · Tránh nguồn lửa",
+      "quick_sop": "Rót trong khu vực thông thoáng, đậy nắp kín ngay sau lấy mẫu."
     },
     {
       "code": "ACN99",
       "name": "Acetonitrile HPLC 99.9%",
       "category": "Dung môi hữu cơ",
       "location": "Tủ chống cháy F1 - Kệ 3",
-      "safety_note": "Dễ cháy, độc khi hít phải hoặc tiếp xúc da — chỉ rót và chạy mẫu trong tủ hút."
+      "safety_note": "Dễ cháy, độc khi hít phải hoặc tiếp xúc da — chỉ rót và chạy mẫu trong tủ hút.",
+      "hazard_level": "danger",
+      "ppe_required": "Găng nitrile · Kính bảo hộ · Tủ hút khí độc",
+      "quick_sop": "Bật quạt tủ hút trước khi mở chai; không thao tác ngoài bàn hở."
     },
     {
       "code": "AGNO3",
       "name": "Dung dịch Bạc Nitrat 0.1M (AgNO3)",
       "category": "Hóa chất chuẩn",
       "location": "Tủ tối hóa chất D3 - Kệ 1",
-      "safety_note": "Tránh ánh sáng trực tiếp; gây ố đen da và ăn mòn nhẹ — luôn đeo găng nitrile."
+      "safety_note": "Tránh ánh sáng trực tiếp; gây ố đen da và ăn mòn nhẹ — luôn đeo găng nitrile.",
+      "hazard_level": "caution",
+      "ppe_required": "Găng nitrile · Kính bảo hộ",
+      "quick_sop": "Dùng chai nâu tối màu; trả lại tủ tối ngay sau khi chuẩn độ."
     },
     {
       "code": "C6H8O7",
       "name": "Axit Citric khan PA",
       "category": "Hóa chất chuẩn",
       "location": "Tủ hóa chất khô D1 - Kệ 3",
-      "safety_note": "Tránh tiếp xúc trực tiếp với mắt; rửa sạch bằng nước nhiều phút nếu bắn vào da."
+      "safety_note": "Tránh tiếp xúc trực tiếp với mắt; rửa sạch bằng nước nhiều phút nếu bắn vào da.",
+      "hazard_level": "caution",
+      "ppe_required": "Găng tay · Kính bảo hộ",
+      "quick_sop": "Cân bằng thìa sạch khô và vặn chặt nắp hộp chống hút ẩm."
     },
     {
       "code": "CACL2",
       "name": "Canxi Clorua hạt hút ẩm (CaCl2)",
       "category": "Hóa chất khô",
       "location": "Tủ hóa chất khô D1 - Kệ 1",
-      "safety_note": "Gây kích ứng mắt; tránh hít bụi mịn và đóng kín hộp chống ẩm ngay sau khi cân."
+      "safety_note": "Gây kích ứng mắt; tránh hít bụi mịn và đóng kín hộp chống ẩm ngay sau khi cân.",
+      "hazard_level": "caution",
+      "ppe_required": "Găng tay · Kính bảo hộ · Khẩu trang bụi",
+      "quick_sop": "Tránh tạo bụi khi xúc hạt; đóng nắp kín ngay để không chảy rữa."
     },
     {
       "code": "DIH2O",
       "name": "Nước cất 2 lần khử ion",
       "category": "Dung môi nền",
       "location": "Kệ dung môi S1 - Tầng 1",
-      "safety_note": "Kiểm tra độ dẫn điện (< 2 uS/cm) trước phép đo nhạy; tránh mở nắp bình lâu ngoài không khí."
+      "safety_note": "Kiểm tra độ dẫn điện (< 2 uS/cm) trước phép đo nhạy; tránh mở nắp bình lâu ngoài không khí.",
+      "hazard_level": "safe",
+      "ppe_required": "Găng phòng Lab cơ bản",
+      "quick_sop": "Tráng nhanh pipet bằng nước khử ion trước khi lấy dung môi pha mẫu."
     },
     {
       "code": "EQBAL01",
       "name": "Cân phân tích độ chia 0.1 mg",
       "category": "Thiết bị đo",
       "location": "Bàn chống rung B3 - Vị trí 1",
-      "safety_note": "Đóng lồng chắn gió khi đọc số; không đặt hóa chất trực tiếp lên đĩa cân không có giấy cân."
+      "safety_note": "Đóng lồng chắn gió khi đọc số; không đặt hóa chất trực tiếp lên đĩa cân không có giấy cân.",
+      "hazard_level": "safe",
+      "ppe_required": "Găng không bột · Áo blouse",
+      "quick_sop": "Kiểm tra bọt thăng bằng và nhấn Tare với lồng kính đóng kín."
     },
     {
       "code": "EQHOT01",
       "name": "Máy khuấy từ gia nhiệt 300°C",
       "category": "Thiết bị xử lý",
       "location": "Tủ thiết bị E1 - Kệ 2",
-      "safety_note": "Bề mặt mâm gia nhiệt còn nóng sau khi tắt — kiểm tra đèn cảnh báo nhiệt trước khi di chuyển."
+      "safety_note": "Bề mặt mâm gia nhiệt còn nóng sau khi tắt — kiểm tra đèn cảnh báo nhiệt trước khi di chuyển.",
+      "hazard_level": "caution",
+      "ppe_required": "Găng chịu nhiệt · Kính bảo hộ",
+      "quick_sop": "Tắt núm nhiệt về 0 trước khi nhấc bình; chờ đèn HOT tắt hẳn."
     },
     {
       "code": "EQIR01",
       "name": "Nhiệt kế hồng ngoại không tiếp xúc",
       "category": "Thiết bị đo",
       "location": "Tủ thiết bị E2 - Ngăn 3",
-      "safety_note": "Không chiếu tia laser định vị vào mắt người; giữ khoảng cách đo theo tỷ lệ 12:1."
+      "safety_note": "Không chiếu tia laser định vị vào mắt người; giữ khoảng cách đo theo tỷ lệ 12:1.",
+      "hazard_level": "caution",
+      "ppe_required": "Kính bảo hộ",
+      "quick_sop": "Giữ khoảng cách chuẩn 12:1 vuông góc bề mặt vật cần đo."
     },
     {
       "code": "EQPH01",
       "name": "Điện cực đo pH thân thủy tinh",
       "category": "Thiết bị đo",
       "location": "Tủ thiết bị E2 - Ngăn 1",
-      "safety_note": "Đầu cảm biến dễ vỡ — luôn ngâm đầu điện cực trong dung dịch KCl 3M sau khi rửa."
+      "safety_note": "Đầu cảm biến dễ vỡ — luôn ngâm đầu điện cực trong dung dịch KCl 3M sau khi rửa.",
+      "hazard_level": "caution",
+      "ppe_required": "Găng nitrile · Áo blouse",
+      "quick_sop": "Rửa bằng DIH2O, thấm nhẹ không lau mạnh, hiệu chuẩn pH 4/7 trước đo."
     },
     {
       "code": "ETH96",
       "name": "Ethanol tinh khiết 96%",
       "category": "Dung môi hữu cơ",
       "location": "Tủ chống cháy F1 - Kệ 2",
-      "safety_note": "Dễ cháy (GHS02) — tránh xa tia lửa và nguồn nhiệt; thao tác trong khu vực thông thoáng."
+      "safety_note": "Dễ cháy (GHS02) — tránh xa tia lửa và nguồn nhiệt; thao tác trong khu vực thông thoáng.",
+      "hazard_level": "danger",
+      "ppe_required": "Găng nitrile · Kính bảo hộ · Tránh tia lửa",
+      "quick_sop": "Tắt mọi đèn cồn/bếp nhiệt gần bàn trước khi mở can Ethanol."
     },
     {
       "code": "GL25ML",
       "name": "Ống nghiệm borosilicate 25 mL",
       "category": "Dụng cụ thủy tinh",
       "location": "Tủ dụng cụ G1 - Kệ 4",
-      "safety_note": "Kiểm tra nứt vỡ trước khi gia nhiệt; đeo găng tay chịu nhiệt khi lấy mẫu nóng."
+      "safety_note": "Kiểm tra nứt vỡ trước khi gia nhiệt; đeo găng tay chịu nhiệt khi lấy mẫu nóng.",
+      "hazard_level": "caution",
+      "ppe_required": "Găng tay · Kính bảo hộ",
+      "quick_sop": "Soi miệng và đáy ống; loại ngay ống sứt mẻ vào thùng thủy tinh."
     },
     {
       "code": "H2O2",
       "name": "Hydro Peroxit 30% (H2O2)",
       "category": "Chất oxy hóa",
       "location": "Tủ mát hóa chất M1 - Kệ 1 (4°C)",
-      "safety_note": "Chất oxy hóa mạnh, gây bỏng da — đeo kính che mặt, găng dày và tránh trộn chất hữu cơ."
+      "safety_note": "Chất oxy hóa mạnh, gây bỏng da — đeo kính che mặt, găng dày và tránh trộn chất hữu cơ.",
+      "hazard_level": "danger",
+      "ppe_required": "Kính che mặt · Găng nitrile dày · Tủ hút",
+      "quick_sop": "Mở nắp từ từ để thoát áp suất; cất lại tủ mát M1 (4°C) ngay sau dùng."
     },
     {
       "code": "HCL1M",
       "name": "Axit Clohydric chuẩn 1M (HCl)",
       "category": "Axit vô cơ",
       "location": "Tủ axit A1 - Kệ 1",
-      "safety_note": "Ăn mòn mạnh và bốc hơi axit — luôn rót trong tủ hút và mang kính chống văng hóa chất."
+      "safety_note": "Ăn mòn mạnh và bốc hơi axit — luôn rót trong tủ hút và mang kính chống văng hóa chất.",
+      "hazard_level": "danger",
+      "ppe_required": "Găng chống axit · Kính kín · Tủ hút",
+      "quick_sop": "Luôn thêm axit từ từ vào nước; tuyệt đối không làm ngược lại."
     },
     {
       "code": "KCL3M",
       "name": "Dung dịch KCl 3M bảo quản điện cực",
       "category": "Chất chuẩn",
       "location": "Kệ hiệu chuẩn B1 - Tầng 1",
-      "safety_note": "Không dùng uống hoặc trộn axit mạnh; lau sạch muối kết tinh ở cổ chai sau khi rót."
+      "safety_note": "Không dùng uống hoặc trộn axit mạnh; lau sạch muối kết tinh ở cổ chai sau khi rót.",
+      "hazard_level": "safe",
+      "ppe_required": "Găng phòng Lab cơ bản",
+      "quick_sop": "Châm đủ ngập màng gốm vào nắp bảo quản điện cực pH sau khi đo."
     },
     {
       "code": "NACL",
       "name": "Natri Clorua PA 99.5% (NaCl)",
       "category": "Muối vô cơ",
       "location": "Tủ hóa chất khô D2 - Kệ 1",
-      "safety_note": "An toàn cấp cơ bản — tránh để ẩm vón cục, dùng thìa sạch riêng để tránh nhiễm chéo."
+      "safety_note": "An toàn cấp cơ bản — tránh để ẩm vón cục, dùng thìa sạch riêng để tránh nhiễm chéo.",
+      "hazard_level": "safe",
+      "ppe_required": "Găng tay cơ bản · Áo blouse",
+      "quick_sop": "Dùng thìa inox sạch, đậy kín nắp sau khi cân."
     },
     {
       "code": "NAOH1M",
       "name": "Dung dịch Natri Hydroxit 1M (NaOH)",
       "category": "Hóa chất kiềm",
       "location": "Tủ kiềm B2 - Kệ 1",
-      "safety_note": "Kiềm ăn mòn da và gây tổn thương mắt nặng — đeo kính bảo hộ kín và tránh trộn trực tiếp với axit."
+      "safety_note": "Kiềm ăn mòn da và gây tổn thương mắt nặng — đeo kính bảo hộ kín và tránh trộn trực tiếp với axit.",
+      "hazard_level": "danger",
+      "ppe_required": "Kính kín · Găng nitrile · Áo choàng",
+      "quick_sop": "Rửa ngay vòi nước 15 phút nếu dính da; đặt xa khu vực lưu trữ axit."
     },
     {
       "code": "NH3",
       "name": "Dung dịch Amoniac 25% (NH3)",
       "category": "Hóa chất kiềm",
       "location": "Tủ hút khí độc H2 - Kệ 1",
-      "safety_note": "Ăn mòn và bay hơi mùi hắc — bắt buộc thao tác hoàn toàn trong tủ hút khí độc."
+      "safety_note": "Ăn mòn và bay hơi mùi hắc — bắt buộc thao tác hoàn toàn trong tủ hút khí độc.",
+      "hazard_level": "danger",
+      "ppe_required": "Tủ hút bắt buộc · Kính kín · Găng nitrile",
+      "quick_sop": "Hạ kính tủ hút xuống vạch an toàn trước khi mở nắp chai NH3."
     },
     {
       "code": "PH4",
       "name": "Dung dịch đệm pH 4.01",
       "category": "Chất chuẩn",
       "location": "Kệ hiệu chuẩn B1 - Tầng 2",
-      "safety_note": "Hiệu chuẩn 2 điểm cùng đệm pH 7.00 trước khi đo; không đổ ngược dung dịch thừa vào chai gốc."
+      "safety_note": "Hiệu chuẩn 2 điểm cùng đệm pH 7.00 trước khi đo; không đổ ngược dung dịch thừa vào chai gốc.",
+      "hazard_level": "safe",
+      "ppe_required": "Găng phòng Lab cơ bản",
+      "quick_sop": "Chiết ra cốc sạch 15 mL để hiệu chuẩn điểm pH 4.01."
     },
     {
       "code": "PH7",
       "name": "Dung dịch đệm pH 7.00",
       "category": "Chất chuẩn",
       "location": "Kệ hiệu chuẩn B1 - Tầng 2",
-      "safety_note": "Đậy kín nắp sau khi dùng; bảo quản ở 15-25°C, tránh ánh nắng trực tiếp."
+      "safety_note": "Đậy kín nắp sau khi dùng; bảo quản ở 15-25°C, tránh ánh nắng trực tiếp.",
+      "hazard_level": "safe",
+      "ppe_required": "Găng phòng Lab cơ bản",
+      "quick_sop": "Dùng trước đệm pH 4.01 để chốt điểm trung tính trên máy đo pH."
     },
     {
       "code": "PIP1000",
       "name": "Micropipet định mức 100-1000 uL",
       "category": "Dụng cụ đo thể tích",
       "location": "Giá treo dụng cụ G2 - Hàng 1",
-      "safety_note": "Không xoay quá dải đo quy định và luôn dựng thẳng đứng khi còn đầu côn chứa dung dịch."
+      "safety_note": "Không xoay quá dải đo quy định và luôn dựng thẳng đứng khi còn đầu côn chứa dung dịch.",
+      "hazard_level": "safe",
+      "ppe_required": "Găng tay · Đầu côn xanh 1000 uL",
+      "quick_sop": "Nhả cò bấm từ từ khi hút; trả vòng chỉnh về mức tối đa 1000 uL sau dùng."
     },
     {
       "code": "PPE01",
       "name": "Kính bảo hộ chống văng hóa chất",
       "category": "Bảo hộ PPE",
       "location": "Tủ PPE P1 - Ngăn 2",
-      "safety_note": "Lau sạch tròng bằng khăn mềm chuyên dụng; thay mới ngay nếu trầy xước hoặc nứt gọng."
+      "safety_note": "Lau sạch tròng bằng khăn mềm chuyên dụng; thay mới ngay nếu trầy xước hoặc nứt gọng.",
+      "hazard_level": "safe",
+      "ppe_required": "Đeo kín che hai bên hốc mắt",
+      "quick_sop": "Kiểm tra dây đai ôm khít mặt trước khi vào khu vực tủ hút."
     },
     {
       "code": "SMP2026A",
       "name": "Mẫu nước thải kiểm định đợt 2026A",
       "category": "Mẫu phân tích",
       "location": "Tủ mẫu lạnh M2 - Khay A",
-      "safety_note": "Bảo quản lạnh 2-6°C; đeo găng nitrile 2 lớp và khử nhiễm bàn thao tác sau khi phân tích."
+      "safety_note": "Bảo quản lạnh 2-6°C; đeo găng nitrile 2 lớp và khử nhiễm bàn thao tác sau khi phân tích.",
+      "hazard_level": "caution",
+      "ppe_required": "Găng nitrile 2 lớp · Kính bảo hộ · Khẩu trang",
+      "quick_sop": "Lắc đều nhẹ trước chiết và ghi mã khay trả mẫu vào sổ điện tử."
     },
     {
       "code": "ZNSO4",
       "name": "Kẽm Sunfat heptahydrat (ZnSO4.7H2O)",
       "category": "Muối vô cơ",
       "location": "Tủ hóa chất khô D2 - Kệ 2",
-      "safety_note": "Độc với sinh vật thủy sinh — thu gom dung dịch thải vào can thải kim loại nặng, không đổ xuống cống."
+      "safety_note": "Độc với sinh vật thủy sinh — thu gom dung dịch thải vào can thải kim loại nặng, không đổ xuống cống.",
+      "hazard_level": "caution",
+      "ppe_required": "Găng nitrile · Kính bảo hộ",
+      "quick_sop": "Xả mọi nước tráng vào can thải kim loại nặng (Can WM-02)."
     }
   ]
 }

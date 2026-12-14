@@ -39,6 +39,9 @@ def test_default_lab_catalog_json_contains_realistic_variable_length_codes() -> 
         assert record.category.strip()
         assert record.location.strip()
         assert record.safety_note.strip()
+        assert record.hazard_level in ("safe", "caution", "danger")
+        assert record.ppe_required.strip()
+        assert record.quick_sop.strip()
         for ch in record.code:
             if ch.isdigit():
                 digits_seen.add(ch)
@@ -116,6 +119,15 @@ def test_lab_catalog_rejects_invalid_records_duplicates_and_bad_json(tmp_path: P
             category="Cat",
             location="Shelf 1",
             safety_note="Note",
+        )
+    with pytest.raises(ValueError):
+        LabSampleRecord(
+            code="ETH96",
+            name="Bad Hazard",
+            category="Cat",
+            location="Shelf 1",
+            safety_note="Note",
+            hazard_level="extreme",  # type: ignore[arg-type]
         )
     with pytest.raises(ValueError):
         LabSampleRecord(
@@ -400,12 +412,16 @@ def test_lab_lookup_panel_touchless_only_renders_flexible_query_and_zero_buttons
     assert matched_ph7 is not None
     assert panel.query_display_label.text() == "PH7"
     assert not panel.result_card.isHidden()
+    assert "AN TOÀN" in panel.result_hazard_badge.text()
     assert visible_buttons() == []
 
     matched = panel.set_query("ETH96")
     assert matched is not None
     assert panel.query_display_label.text() == "ETH96"
     assert not panel.result_card.isHidden()
+    assert "NGUY HIỂM" in panel.result_hazard_badge.text()
+    assert matched.ppe_required in panel.result_ppe_label.text()
+    assert matched.quick_sop in panel.result_sop_label.text()
     assert visible_buttons() == []
 
     # Longer realistic code (8 chars) displays in full and matches catalog entry

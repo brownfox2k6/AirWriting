@@ -69,6 +69,7 @@ def test_load_default_config_exposes_interaction_filter_and_experiment_defaults(
     assert 1.0 <= config.m1_dwell.commit_timeout_s <= 1.2
     assert config.m2_gesture.debounce_s == 0.18
     assert config.m2_gesture.commit_hold_s == 0.45
+    assert config.m2_gesture.commit_timeout_s == 0.95
     assert config.m3_spacebar.commit_timeout_s == 1.0
     assert config.m3_spacebar.use_timeout_commit is False
     assert config.recognition.active_model == "mobilenet_v3"
@@ -105,6 +106,7 @@ def test_load_config_applies_nested_overrides_without_clobbering_other_fields() 
         {"one_euro": {"enabled": "yes"}},
         {"m1_dwell": {"commit_timeout_s": -1.0}},
         {"m2_gesture": {"debounce_s": -0.05}},
+        {"m2_gesture": {"commit_timeout_s": 0.0}},
         {"roi": {"x_min": 0.8, "x_max": 0.2}},
         {"roi": {"y_max": 1.2}},
         {"recognition": {"confidence_threshold": 0.0}},

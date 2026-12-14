@@ -347,3 +347,56 @@ def test_real_pinch_hysteresis_sustains_stroke_through_mid_release_gap() -> None
     done = mechanism.update(_res(released_pts, (0.5, 0.5), 0.2), timestamp_s=0.2)
     assert done.state is InteractionState.WAITING_NEXT_STROKE
     assert len(done.completed_strokes) == 1
+
+
+def test_m2_auto_commits_after_release_pause_and_resets_timer_on_next_stroke(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pose_classifier(monkeypatch)
+    config = load_config(overrides={"m2_gesture": {"debounce_s": 0.0, "commit_timeout_s": 0.90}})
+    mechanism = M2GestureMechanism(config)
+
+    _update(mechanism, 0.2, 0.2, 0.00, 1.0)
+    _update(mechanism, 0.4, 0.4, 0.10, 1.0)
+    wait1 = _update(mechanism, 0.4, 0.4, 0.20, 2.0)
+    assert wait1.state is InteractionState.WAITING_NEXT_STROKE
+    assert wait1.progress == pytest.approx(0.0)
+
+    mid_wait = _update(mechanism, 0.42, 0.42, 0.65, 2.0)
+    assert mid_wait.state is InteractionState.WAITING_NEXT_STROKE
+    assert mid_wait.progress == pytest.approx(0.5)
+
+    # Resuming PINCH before 0.90s starts stroke 2 and resets auto-commit countdown cleanly.
+    resumed = _update(mechanism, 0.6, 0.2, 0.80, 1.0)
+    assert resumed.state is InteractionState.INKING
+    _update(mechanism, 0.6, 0.6, 0.90, 1.0)
+    wait2 = _update(mechanism, 0.6, 0.6, 1.00, 2.0)
+    assert wait2.state is InteractionState.WAITING_NEXT_STROKE
+    assert wait2.progress == pytest.approx(0.0)
+
+    almost = _update(mechanism, 0.6, 0.6, 1.85, 2.0)
+    assert almost.state is InteractionState.WAITING_NEXT_STROKE
+    assert almost.committed_sample is None
+
+    committed = _update(mechanism, 0.6, 0.6, 1.90, 2.0)
+    assert committed.state is InteractionState.COMMITTED
+    assert committed.committed_sample is not None
+    assert committed.committed_sample.num_strokes == 2
+
+
+def test_m2_exiting_roi_after_release_commits_immediately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pose_classifier(monkeypatch)
+    config = load_config(overrides={"m2_gesture": {"debounce_s": 0.0, "commit_timeout_s": 1.0}})
+    mechanism = M2GestureMechanism(config)
+
+    _update(mechanism, 0.2, 0.2, 0.0, 1.0)
+    _update(mechanism, 0.5, 0.5, 0.1, 1.0)
+    waiting = _update(mechanism, 0.5, 0.5, 0.2, 2.0)
+    assert waiting.state is InteractionState.WAITING_NEXT_STROKE
+
+    committed = mechanism.update(_out_of_range(0.3), timestamp_s=0.3)
+    assert committed.state is InteractionState.COMMITTED
+    assert committed.committed_sample is not None
+    assert committed.committed_sample.num_strokes == 1

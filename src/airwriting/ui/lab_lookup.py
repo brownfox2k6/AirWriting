@@ -15,6 +15,7 @@ from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QFrame,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
     QPushButton,
     QVBoxLayout,
@@ -34,6 +35,11 @@ _CODE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9A-Z]{2,12}\Z")
 _REQUIRED_RECORD_KEYS: Final[frozenset[str]] = frozenset(
     {"code", "name", "category", "location", "safety_note"}
 )
+_OPTIONAL_RECORD_KEYS: Final[frozenset[str]] = frozenset(
+    {"hazard_level", "ppe_required", "quick_sop"}
+)
+HazardLevel = Literal["safe", "caution", "danger"]
+VALID_HAZARD_LEVELS: Final[frozenset[str]] = frozenset({"safe", "caution", "danger"})
 
 LAB_DWELL_X_MIN: Final[float] = 0.86
 LAB_DWELL_X_MAX: Final[float] = 0.99
@@ -73,6 +79,12 @@ def _require_non_empty_str(value: Any, name: str) -> str:
     return value.strip()
 
 
+def _optional_trimmed_str(value: Any, name: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string, got {value!r}")
+    return value.strip()
+
+
 @dataclass(frozen=True)
 class LabSampleRecord:
     """Immutable metadata record for one lab/workshop catalog code (2–12 [0-9A-Z] chars)."""
@@ -82,6 +94,9 @@ class LabSampleRecord:
     category: str
     location: str
     safety_note: str
+    hazard_level: HazardLevel = "caution"
+    ppe_required: str = ""
+    quick_sop: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.code, str) or _CODE_PATTERN.match(self.code) is None:
@@ -95,6 +110,21 @@ class LabSampleRecord:
             self,
             "safety_note",
             _require_non_empty_str(self.safety_note, "safety_note"),
+        )
+        if not isinstance(self.hazard_level, str) or self.hazard_level not in VALID_HAZARD_LEVELS:
+            raise ValueError(
+                f"hazard_level must be one of {sorted(VALID_HAZARD_LEVELS)}, "
+                f"got {self.hazard_level!r}"
+            )
+        object.__setattr__(
+            self,
+            "ppe_required",
+            _optional_trimmed_str(self.ppe_required, "ppe_required"),
+        )
+        object.__setattr__(
+            self,
+            "quick_sop",
+            _optional_trimmed_str(self.quick_sop, "quick_sop"),
         )
 
 
@@ -139,9 +169,10 @@ class LabCatalog:
             if not isinstance(entry, Mapping):
                 raise ValueError(f"Catalog entry #{idx} must be a JSON object")
             keys = set(entry.keys())
-            if keys != _REQUIRED_RECORD_KEYS:
+            allowed_keys = _REQUIRED_RECORD_KEYS | _OPTIONAL_RECORD_KEYS
+            if not (_REQUIRED_RECORD_KEYS <= keys <= allowed_keys):
                 missing = sorted(_REQUIRED_RECORD_KEYS - keys)
-                unknown = sorted(keys - _REQUIRED_RECORD_KEYS)
+                unknown = sorted(keys - allowed_keys)
                 raise ValueError(
                     f"Catalog entry #{idx} schema mismatch: missing={missing}, unknown={unknown}"
                 )
@@ -152,6 +183,9 @@ class LabCatalog:
                     category=entry["category"],
                     location=entry["location"],
                     safety_note=entry["safety_note"],
+                    hazard_level=entry.get("hazard_level", "caution"),
+                    ppe_required=entry.get("ppe_required", ""),
+                    quick_sop=entry.get("quick_sop", ""),
                 )
             )
         return cls(records)
@@ -640,8 +674,11 @@ class LabLookupPanel(QWidget):
         self.result_code_label = QLabel("", parent=self.result_card)
         self.result_code_label.setFont(code_font)
 
+        self.result_hazard_badge = QLabel("", parent=self.result_card)
+        self.result_hazard_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
         name_font = QFont()
-        name_font.setPointSize(14)
+        name_font.setPointSize(13)
         name_font.setBold(True)
         self.result_name_label = QLabel("", parent=self.result_card)
         self.result_name_label.setFont(name_font)
@@ -649,28 +686,46 @@ class LabLookupPanel(QWidget):
 
         self.result_category_label = QLabel("", parent=self.result_card)
         self.result_category_label.setWordWrap(True)
-        self.result_category_label.setStyleSheet("color: #a7f3d0; font-size: 12px;")
+        self.result_category_label.setStyleSheet("color: #cbd5e1; font-size: 11px;")
 
         self.result_location_label = QLabel("", parent=self.result_card)
         self.result_location_label.setWordWrap(True)
         self.result_location_label.setStyleSheet(
-            "color: #6ee7b7; font-size: 13px; font-weight: bold;"
+            "color: #6ee7b7; font-size: 12px; font-weight: bold;"
         )
+
+        self.result_ppe_label = QLabel("", parent=self.result_card)
+        self.result_ppe_label.setWordWrap(True)
+        self.result_ppe_label.setStyleSheet("color: #93c5fd; font-size: 11px; font-weight: 600;")
+        self.result_ppe_label.setVisible(False)
+
+        self.result_sop_label = QLabel("", parent=self.result_card)
+        self.result_sop_label.setWordWrap(True)
+        self.result_sop_label.setStyleSheet("color: #e2e8f0; font-size: 11px;")
+        self.result_sop_label.setVisible(False)
 
         self.result_safety_label = QLabel("", parent=self.result_card)
         self.result_safety_label.setWordWrap(True)
         self.result_safety_label.setStyleSheet(
             "background-color: #451a03; color: #fde68a; border: 1px solid #f59e0b; "
-            "border-radius: 6px; padding: 6px 8px; font-size: 12px;"
+            "border-radius: 6px; padding: 5px 7px; font-size: 11px;"
         )
 
+        result_top = QHBoxLayout()
+        result_top.setContentsMargins(0, 0, 0, 0)
+        result_top.setSpacing(6)
+        result_top.addWidget(self.result_code_label, stretch=1)
+        result_top.addWidget(self.result_hazard_badge)
+
         result_layout = QVBoxLayout(self.result_card)
-        result_layout.setContentsMargins(6, 6, 6, 6)
-        result_layout.setSpacing(6)
-        result_layout.addWidget(self.result_code_label)
+        result_layout.setContentsMargins(6, 5, 6, 5)
+        result_layout.setSpacing(4)
+        result_layout.addLayout(result_top)
         result_layout.addWidget(self.result_name_label)
         result_layout.addWidget(self.result_category_label)
         result_layout.addWidget(self.result_location_label)
+        result_layout.addWidget(self.result_ppe_label)
+        result_layout.addWidget(self.result_sop_label)
         result_layout.addWidget(self.result_safety_label)
 
         self.not_found_label = QLabel("", parent=self)
@@ -809,10 +864,23 @@ class LabLookupPanel(QWidget):
             self._is_not_found = False
             self._refresh_query_display(cleaned, state="matched")
             self.status_label.setVisible(False)
+            self._apply_hazard_style(record.hazard_level)
             self.result_code_label.setText(f"✓ {record.code}")
             self.result_name_label.setText(record.name)
             self.result_category_label.setText(record.category)
             self.result_location_label.setText(f"📍 {record.location}")
+            if record.ppe_required:
+                self.result_ppe_label.setText(f"🧤 PPE: {record.ppe_required}")
+                self.result_ppe_label.setVisible(True)
+            else:
+                self.result_ppe_label.clear()
+                self.result_ppe_label.setVisible(False)
+            if record.quick_sop:
+                self.result_sop_label.setText(f"▸ Thao tác: {record.quick_sop}")
+                self.result_sop_label.setVisible(True)
+            else:
+                self.result_sop_label.clear()
+                self.result_sop_label.setVisible(False)
             self.result_safety_label.setText(f"⚠ {record.safety_note}")
             self.result_card.setVisible(True)
             self.not_found_label.setVisible(False)
@@ -868,6 +936,46 @@ class LabLookupPanel(QWidget):
         self._hovered_button_id = hovered_button_id
         self._dwell_progress = clamped
         self._refresh_buttons()
+
+    def _apply_hazard_style(self, hazard_level: HazardLevel) -> None:
+        style_map: dict[HazardLevel, tuple[str, str, str, str, str, str]] = {
+            "danger": (
+                "#2d0a12",
+                "#ef4444",
+                "🔴 NGUY HIỂM",
+                "#991b1b",
+                "#fecaca",
+                "#ef4444",
+            ),
+            "caution": (
+                "#271705",
+                "#f59e0b",
+                "▲ LƯU Ý",
+                "#78350f",
+                "#fde68a",
+                "#f59e0b",
+            ),
+            "safe": (
+                "#064e3b",
+                "#10d692",
+                "● AN TOÀN",
+                "#065f46",
+                "#a7f3d0",
+                "#10d692",
+            ),
+        }
+        card_bg, card_border, badge_text, badge_bg, badge_fg, badge_border = style_map[hazard_level]
+        self.result_card.setStyleSheet(
+            f"QFrame {{ background-color: {card_bg}; border: 2px solid {card_border}; "
+            "border-radius: 8px; padding: 6px; } "
+            "QLabel { color: #f8fafc; background: transparent; border: none; }"
+        )
+        self.result_hazard_badge.setText(badge_text)
+        self.result_hazard_badge.setStyleSheet(
+            f"background-color: {badge_bg}; color: {badge_fg}; "
+            f"border: 1px solid {badge_border}; border-radius: 10px; "
+            "padding: 2px 8px; font-size: 10px; font-weight: bold;"
+        )
 
     def reset(self) -> None:
         """Clear query, suggestions, and result card back to idle state."""

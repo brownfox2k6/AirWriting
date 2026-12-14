@@ -1381,6 +1381,7 @@ def test_main_window_hot_switches_m1_m2_m3_updates_guide_and_resets_canvas(
     # Default mechanism starts on touchless M2 Pinch-to-Ink for gloved lab users
     assert window.active_mechanism_id is DemoMechanismId.M2
     assert isinstance(window.interaction_mechanism, M2GestureMechanism)
+    assert "ngưng" in window.instruction_body_label.text().lower()
     assert "5 ngón" in window.instruction_body_label.text()
     assert window.camera_view._show_hand_pose_badge is True
 
@@ -1438,6 +1439,7 @@ def test_main_window_hot_switches_m1_m2_m3_updates_guide_and_resets_canvas(
     assert window.camera_view._show_hand_pose_badge is True
     assert abs(window.interaction_mechanism.aspect_ratio - (16.0 / 9.0)) < 1e-9
     assert window.interaction_snapshot is None
+    assert "ngưng" in window.instruction_body_label.text().lower()
     assert "5 ngón" in window.instruction_body_label.text()
     assert seen_mechanisms == [DemoMechanismId.M3, DemoMechanismId.M1, DemoMechanismId.M2]
 
@@ -2001,6 +2003,9 @@ def test_lab_lookup_panel_prefix_autocomplete_match_and_not_found(
         assert matched.category in panel.result_category_label.text()
         assert matched.location in panel.result_location_label.text()
         assert matched.safety_note in panel.result_safety_label.text()
+        assert "NGUY HIỂM" in panel.result_hazard_badge.text()
+        assert matched.ppe_required in panel.result_ppe_label.text()
+        assert matched.quick_sop in panel.result_sop_label.text()
         assert panel.new_lookup_button.isVisible() is True
 
         # Unknown code -> calm Vietnamese notice + 'Tra mã mới' button
@@ -3954,6 +3959,85 @@ def test_flexible_lab_query_touchless_copy_and_experiment_hud_lifecycle(
         window.demo_mode_button.click()
         qt_app.processEvents()
         assert window.camera_view.experiment_hud is None
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_main_window_gorilla_arm_warning_and_adaptive_confusion_xai(
+    qt_app: QCoreApplication,
+) -> None:
+    from airwriting.core.trajectory import CharacterSample, Stroke, TrajectoryPoint
+    from airwriting.recognition.base import Prediction
+
+    class ZeroAmbiguousRecognizer:
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample
+            return [
+                Prediction(label="0", confidence=54.0),
+                Prediction(label="O", confidence=41.0),
+                Prediction(label="Q", confidence=5.0),
+            ][:k]
+
+    window = MainWindow(
+        load_config(),
+        recognizer=ZeroAmbiguousRecognizer(),
+        auto_start=False,
+    )
+    window.show()
+    qt_app.processEvents()
+
+    try:
+        # 1. Gorilla Arm monitor triggers soft rest banner after 25s continuous hand presence
+        ts = 0.0
+        for _ in range(7):  # 6 steps * 4.5s = 27.0s (each dt <= max_dt_s=5.0)
+            window.process_tracking_result(_tracking_result(ts, (0.50, 0.50)))
+            ts += 4.5
+        assert window.fatigue_status.should_suggest_rest is True
+        assert "nghỉ" in window.camera_view.fatigue_banner.lower()
+
+        # Resting outside ROI for >= 2.5s clears banner cleanly
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.OUT_OF_RANGE,
+                handedness=None,
+                raw_frame_point=None,
+                frame_point=None,
+                roi_point=None,
+                landmarks=None,
+                timestamp=ts + 3.0,
+            )
+        )
+        assert window.fatigue_status.should_suggest_rest is False
+        assert window.camera_view.fatigue_banner == ""
+
+        # 2. Replacing '0' -> 'O' twice triggers personalized adaptive note in XAI panel
+        sample = CharacterSample(
+            label=None,
+            writer_id="tester",
+            mechanism="M2_gesture",
+            roi_size=(640, 480),
+            strokes=(
+                Stroke(
+                    points=(
+                        TrajectoryPoint(0.50, 0.25, 0.0),
+                        TrajectoryPoint(0.30, 0.50, 0.1),
+                        TrajectoryPoint(0.50, 0.75, 0.2),
+                        TrajectoryPoint(0.70, 0.50, 0.3),
+                    )
+                ),
+            ),
+        )
+        window._recognize_committed_sample(sample)
+        assert window.select_prediction_rank(1) is True
+        assert window.confusion_tracker.pair_count("0", "O") == 1
+
+        window._recognize_committed_sample(sample)
+        assert window.select_prediction_rank(1) is True
+        assert window.confusion_tracker.pair_count("0", "O") == 2
+
+        window._recognize_committed_sample(sample)
+        assert "'0' → 'O'" in window.xai_panel.guidance_text
     finally:
         window.close()
         qt_app.processEvents()

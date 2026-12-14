@@ -97,6 +97,7 @@ class CameraViewWidget(QWidget):
         self._top3_dwell_state: Top3DwellState | None = None
         self._lab_dwell_state: LabLookupDwellState | None = None
         self._feedback_banner: str = ""
+        self._fatigue_banner: str = ""
         self._hud_code_text: str | None = None
         self._hud_code_status: Literal["idle", "matched", "not_found"] = "idle"
         self._commit_confirmation: CommitConfirmationHud | None = None
@@ -156,6 +157,10 @@ class CameraViewWidget(QWidget):
     @property
     def feedback_banner(self) -> str:
         return self._feedback_banner
+
+    @property
+    def fatigue_banner(self) -> str:
+        return self._fatigue_banner
 
     @property
     def hud_code_text(self) -> str | None:
@@ -273,6 +278,13 @@ class CameraViewWidget(QWidget):
         self._feedback_banner = message
         self.update()
 
+    def set_fatigue_banner(self, message: str) -> None:
+        """Show (or clear when empty) a gentle Gorilla Arm ergonomic rest reminder."""
+        if message == self._fatigue_banner:
+            return
+        self._fatigue_banner = message
+        self.update()
+
     def set_code_hud(
         self,
         text: str | None,
@@ -323,6 +335,7 @@ class CameraViewWidget(QWidget):
         self._top3_dwell_state = None
         self._lab_dwell_state = None
         self._feedback_banner = ""
+        self._fatigue_banner = ""
         self._commit_confirmation = None
         self._last_cursor_badge_rect = None
         self._status_message = message
@@ -541,6 +554,14 @@ class CameraViewWidget(QWidget):
                 )
             elif self._feedback_banner:
                 self._draw_feedback_banner(painter, v_rect, r_rect, self._feedback_banner)
+            elif self._fatigue_banner:
+                self._draw_feedback_banner(
+                    painter,
+                    v_rect,
+                    r_rect,
+                    self._fatigue_banner,
+                    accent="warning",
+                )
 
             if self._show_hand_pose_badge and self._hand_pose is not HandPose.UNKNOWN:
                 self._draw_hand_pose_badge(painter, r_rect)
@@ -701,16 +722,24 @@ class CameraViewWidget(QWidget):
         video_rect: ROIRect,
         roi_rect: ROIRect,
         message: str,
+        *,
+        accent: Literal["success", "warning"] = "success",
     ) -> None:
         font = self._feedback_banner_font()
         painter.setFont(font)
 
         banner_rect = self._compute_feedback_banner_rect(video_rect, roi_rect, message, font)
 
-        painter.setBrush(QColor(6, 78, 59, 232))
-        painter.setPen(QPen(QColor(16, 214, 146), 1.5))
+        if accent == "warning":
+            painter.setBrush(QColor(69, 26, 3, 232))
+            painter.setPen(QPen(QColor(245, 158, 11), 1.5))
+            text_color = QColor(253, 230, 138)
+        else:
+            painter.setBrush(QColor(6, 78, 59, 232))
+            painter.setPen(QPen(QColor(16, 214, 146), 1.5))
+            text_color = QColor(236, 253, 245)
         painter.drawRoundedRect(banner_rect, 8, 8)
-        painter.setPen(QColor(236, 253, 245))
+        painter.setPen(text_color)
         painter.drawText(
             banner_rect.adjusted(10, 4, -10, -4),
             Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,

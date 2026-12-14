@@ -88,8 +88,11 @@ _MECHANISM_GUIDES: dict[DemoMechanismId, MechanismGuide] = {
         title="Chụm ngón không chạm (Pinch-to-Ink)",
         pen_down="Chụm đầu ngón cái và ngón trỏ để hạ bút viết.",
         pen_up="Mở nhẹ ngón cái và ngón trỏ để nhấc bút, di chuyển an toàn.",
-        commit="Xòe cả 5 ngón tay giữ ~0.45s để chốt ký tự.",
-        single_line_hint="Chụm viết • Mở nhấc bút • Xòe 5 ngón ~0.45s để chốt",
+        commit=(
+            "Ngưng ~0.95s sau khi nhấc bút, hạ tay khỏi khung ROI "
+            "(hoặc xòe 5 ngón ~0.45s để chốt nhanh)."
+        ),
+        single_line_hint="Chụm viết • Mở nhấc bút • Ngưng ~0.95s hoặc hạ tay để chốt",
     ),
     DemoMechanismId.M3: MechanismGuide(
         mechanism_id=DemoMechanismId.M3,
@@ -131,9 +134,12 @@ def get_mechanism_guide(
             title="Chụm ngón không chạm (Pinch-to-Ink)",
             pen_down="Chụm đầu ngón cái và ngón trỏ để hạ bút viết.",
             pen_up="Mở nhẹ ngón cái và ngón trỏ để nhấc bút, di chuyển an toàn.",
-            commit=f"Xòe cả 5 ngón tay giữ ~{m2.commit_hold_s:.2f}s để chốt ký tự.",
+            commit=(
+                f"Ngưng ~{m2.commit_timeout_s:.2f}s sau khi nhấc bút, hạ tay khỏi khung ROI "
+                f"(hoặc xòe 5 ngón ~{m2.commit_hold_s:.2f}s)."
+            ),
             single_line_hint=(
-                f"Chụm viết • Mở nhấc bút • Xòe 5 ngón ~{m2.commit_hold_s:.2f}s để chốt"
+                f"Chụm viết • Mở nhấc bút • Ngưng ~{m2.commit_timeout_s:.2f}s hoặc hạ tay để chốt"
             ),
         )
     return _MECHANISM_GUIDES[DemoMechanismId.M3]
@@ -148,6 +154,7 @@ def build_tuned_config(
     m1_commit_timeout_s: float | None = None,
     m2_debounce_s: float | None = None,
     m2_commit_hold_s: float | None = None,
+    m2_commit_timeout_s: float | None = None,
     one_euro_enabled: bool | None = None,
     one_euro_min_cutoff: float | None = None,
     one_euro_beta: float | None = None,
@@ -167,6 +174,9 @@ def build_tuned_config(
         debounce_s=base.m2_gesture.debounce_s if m2_debounce_s is None else m2_debounce_s,
         commit_hold_s=(
             base.m2_gesture.commit_hold_s if m2_commit_hold_s is None else m2_commit_hold_s
+        ),
+        commit_timeout_s=(
+            base.m2_gesture.commit_timeout_s if m2_commit_timeout_s is None else m2_commit_timeout_s
         ),
     )
     oe = replace(
@@ -200,6 +210,7 @@ class ThresholdPanel(QWidget):
 
         self.m2_debounce_spin = self._make_spin(0.00, 0.50, 0.01, decimals=2, suffix=" s")
         self.m2_commit_hold_spin = self._make_spin(0.05, 1.00, 0.05, decimals=2, suffix=" s")
+        self.m2_commit_timeout_spin = self._make_spin(0.30, 3.00, 0.05, decimals=2, suffix=" s")
 
         self.one_euro_enabled_check = QCheckBox("Bật lọc mượt One Euro", parent=self)
         self.one_euro_min_cutoff_spin = self._make_spin(0.05, 10.00, 0.05, decimals=2)
@@ -241,9 +252,10 @@ class ThresholdPanel(QWidget):
         m1_form.addRow("Bán kính (dwell_radius):", self.dwell_radius_spin)
         m1_form.addRow("Chờ chốt (commit_timeout):", self.m1_timeout_spin)
 
-        m2_group = QGroupBox("Ngưỡng M2 (Chụm ngón / Xòe chốt)", parent=self)
+        m2_group = QGroupBox("Ngưỡng M2 (Chụm ngón / Tự chốt)", parent=self)
         m2_form = QFormLayout(m2_group)
         m2_form.addRow("Chống rung (debounce):", self.m2_debounce_spin)
+        m2_form.addRow("Tự chốt sau nghỉ (commit_timeout):", self.m2_commit_timeout_spin)
         m2_form.addRow("Giữ xòe chốt (commit_hold):", self.m2_commit_hold_spin)
 
         oe_group = QGroupBox("Bộ lọc mượt One Euro", parent=self)
@@ -269,6 +281,7 @@ class ThresholdPanel(QWidget):
             self.dwell_radius_spin,
             self.m1_timeout_spin,
             self.m2_debounce_spin,
+            self.m2_commit_timeout_spin,
             self.m2_commit_hold_spin,
             self.one_euro_min_cutoff_spin,
             self.one_euro_beta_spin,
@@ -288,6 +301,7 @@ class ThresholdPanel(QWidget):
             m1_commit_timeout_s=self.m1_timeout_spin.value(),
             m2_debounce_s=self.m2_debounce_spin.value(),
             m2_commit_hold_s=self.m2_commit_hold_spin.value(),
+            m2_commit_timeout_s=self.m2_commit_timeout_spin.value(),
             one_euro_enabled=self.one_euro_enabled_check.isChecked(),
             one_euro_min_cutoff=self.one_euro_min_cutoff_spin.value(),
             one_euro_beta=self.one_euro_beta_spin.value(),
@@ -304,6 +318,7 @@ class ThresholdPanel(QWidget):
                 self.dwell_radius_spin,
                 self.m1_timeout_spin,
                 self.m2_debounce_spin,
+                self.m2_commit_timeout_spin,
                 self.m2_commit_hold_spin,
                 self.one_euro_enabled_check,
                 self.one_euro_min_cutoff_spin,
@@ -316,6 +331,7 @@ class ThresholdPanel(QWidget):
             self.dwell_radius_spin.setValue(config.m1_dwell.dwell_radius)
             self.m1_timeout_spin.setValue(config.m1_dwell.commit_timeout_s)
             self.m2_debounce_spin.setValue(config.m2_gesture.debounce_s)
+            self.m2_commit_timeout_spin.setValue(config.m2_gesture.commit_timeout_s)
             self.m2_commit_hold_spin.setValue(config.m2_gesture.commit_hold_s)
             self.one_euro_enabled_check.setChecked(config.one_euro.enabled)
             self.one_euro_min_cutoff_spin.setValue(config.one_euro.min_cutoff)

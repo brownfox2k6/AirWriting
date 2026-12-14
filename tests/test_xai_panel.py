@@ -237,6 +237,30 @@ def test_xai_panel_offscreen_render_single_and_multi_stroke_and_reference_swap(
         panel.toggle_button.click()
         assert panel.is_expanded is True
         assert panel.is_user_pinned is True
+
+        # Interactive XAI coaching guidance explains missing strokes, open loops, & personal hints
+        incomplete_a = _make_sample("A", [[(0.24, 0.80), (0.50, 0.20)]])
+        panel.set_comparison(
+            incomplete_a,
+            "A",
+            confidence=42.0,
+            adaptive_note="Gợi ý cá nhân: bạn hay sửa 'A' → '4' (2 lần).",
+        )
+        assert "Thiếu 2 nét" in panel.guidance_text
+        assert "Gợi ý cá nhân" in panel.guidance_text
+
+        open_zero = _make_sample(
+            "0",
+            [[(0.50, 0.20), (0.28, 0.50), (0.50, 0.80), (0.72, 0.50)]],
+        )
+        panel.set_comparison(open_zero, "0", confidence=52.0)
+        assert "chưa khép kín" in panel.guidance_text
+
+        panel.set_comparison(sample_a_3_strokes, "A", confidence=94.0)
+        assert "Đủ 3 nét" in panel.guidance_text
+
+        panel.clear()
+        assert panel.guidance_text == ""
     finally:
         panel.close()
         qt_app.processEvents()

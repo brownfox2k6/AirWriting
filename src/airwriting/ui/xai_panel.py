@@ -236,6 +236,69 @@ def _paint_comparison_canvas(
     _draw_user_strokes(painter, square, user_strokes)
 
 
+def _stroke_span(strokes: tuple[NormalizedStroke, ...]) -> tuple[float, float]:
+    xs = [pt[0] for stroke in strokes for pt in stroke]
+    ys = [pt[1] for stroke in strokes for pt in stroke]
+    if not xs or not ys:
+        return (0.0, 0.0)
+    return (max(xs) - min(xs), max(ys) - min(ys))
+
+
+def analyze_trajectory_guidance(
+    user_strokes: tuple[NormalizedStroke, ...],
+    reference_strokes: tuple[NormalizedStroke, ...],
+    *,
+    reference_label: str,
+    confidence: float | None,
+    user_stroke_count: int,
+    ref_stroke_count: int,
+    was_corrected: bool = False,
+) -> str:
+    """Generate actionable Vietnamese coaching feedback comparing user vs template geometry."""
+    if not user_strokes or not reference_strokes:
+        return ""
+
+    if user_stroke_count < ref_stroke_count:
+        missing = ref_stroke_count - user_stroke_count
+        return (
+            f"Thiếu {missing} nét so với mẫu '{reference_label}' ({user_stroke_count}/"
+            f"{ref_stroke_count}) — chụm ngón viết thêm nét còn lại."
+        )
+    if user_stroke_count > ref_stroke_count:
+        return (
+            f"Dư nét so với mẫu '{reference_label}' ({user_stroke_count}/{ref_stroke_count}) "
+            "— mở ngón gọn hơn để tránh ngắt quãng."
+        )
+
+    is_low_conf = confidence is not None and confidence < 70.0
+    if len(reference_strokes) == 1 and len(user_strokes) == 1 and (is_low_conf or was_corrected):
+        ref_pts = reference_strokes[0]
+        usr_pts = user_strokes[0]
+        if len(ref_pts) >= 2 and len(usr_pts) >= 2:
+            ref_gap = math.hypot(ref_pts[0][0] - ref_pts[-1][0], ref_pts[0][1] - ref_pts[-1][1])
+            usr_gap = math.hypot(usr_pts[0][0] - usr_pts[-1][0], usr_pts[0][1] - usr_pts[-1][1])
+            if ref_gap <= 0.22 and usr_gap >= 0.34:
+                return f"Vòng chữ '{reference_label}' chưa khép kín — nối sát điểm đầu/cuối."
+
+    if is_low_conf or was_corrected:
+        uw, uh = _stroke_span(user_strokes)
+        rw, rh = _stroke_span(reference_strokes)
+        if min(uw, uh, rw, rh) >= 0.12:
+            ratio_diff = (uw / uh) / (rw / rh)
+            if ratio_diff >= 1.75:
+                return f"Nét chữ hơi dẹt ngang so với mẫu '{reference_label}' — kéo cao hơn chút."
+            if ratio_diff <= 0.57:
+                return f"Nét chữ hơi hẹp ngang so với mẫu '{reference_label}' — mở rộng ngang."
+
+    if was_corrected:
+        return f"Đã đổi sang '{reference_label}' — đối chiếu nét đứt để chỉnh độ nghiêng/bo góc."
+    if is_low_conf:
+        return (
+            f"Độ tin cậy thấp — đối chiếu nét đứt '{reference_label}' hoặc chọn Top-3 ở đáy khung."
+        )
+    return f"✓ Đủ {ref_stroke_count} nét · Quỹ đạo khớp tốt với mẫu '{reference_label}'."
+
+
 class _XAICanvasWidget(QWidget):
     """Square drawing surface rendering user strokes overlaid on canonical template strokes."""
 
@@ -285,6 +348,8 @@ class XAIExplainPanel(QWidget):
         self._ref_norm: tuple[NormalizedStroke, ...] = ()
         self._expanded: bool = True
         self._user_pinned: bool = False
+        self._was_corrected: bool = False
+        self._adaptive_note: str = ""
 
         self._summary_label = QLabel("Quỹ đạo đối chiếu", parent=self)
         self._summary_label.setWordWrap(True)
@@ -305,6 +370,13 @@ class XAIExplainPanel(QWidget):
         self._details_container = QWidget(self)
         self._canvas = _XAICanvasWidget(parent=self)
         self._legend_chips: list[QLabel] = []
+        self._guidance_label = QLabel("", parent=self._details_container)
+        self._guidance_label.setWordWrap(True)
+        self._guidance_label.setStyleSheet(
+            "background-color: #0F172A; color: #CBD5E1; border: 1px solid #334155; "
+            "border-radius: 6px; padding: 5px 7px; font-size: 11px;"
+        )
+        self._guidance_label.setVisible(False)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
         self._build_layout()
@@ -361,6 +433,7 @@ class XAIExplainPanel(QWidget):
         self._legend_chips.append(ref_chip)
         legend_row.addStretch(1)
         details_layout.addWidget(legend_pill)
+        details_layout.addWidget(self._guidance_label)
 
         layout.addWidget(self._details_container)
         root.addWidget(card)
@@ -414,6 +487,11 @@ class XAIExplainPanel(QWidget):
         return self._summary_label.text()
 
     @property
+    def guidance_text(self) -> str:
+        """Return the actionable geometric/adaptive coaching tip below the XAI legend."""
+        return self._guidance_label.text()
+
+    @property
     def canvas(self) -> _XAICanvasWidget:
         """Return the internal square canvas widget."""
         return self._canvas
@@ -451,6 +529,8 @@ class XAIExplainPanel(QWidget):
         reference_label: str,
         *,
         confidence: float | None = None,
+        was_corrected: bool = False,
+        adaptive_note: str = "",
     ) -> None:
         """Update both user trajectory and canonical reference template after a Commit."""
         # Validate and normalize both inputs before mutating widget state.
@@ -458,6 +538,8 @@ class XAIExplainPanel(QWidget):
         template, ref_norm = self._load_normalized_reference(reference_label)
         self._user_sample = sample
         self._user_norm = user_norm
+        self._was_corrected = bool(was_corrected)
+        self._adaptive_note = adaptive_note.strip()
         self._apply_reference_state(reference_label, template, ref_norm, confidence)
         self._update_display()
 
@@ -466,9 +548,13 @@ class XAIExplainPanel(QWidget):
         reference_label: str,
         *,
         confidence: float | None = None,
+        was_corrected: bool = False,
+        adaptive_note: str = "",
     ) -> None:
         """Swap background canonical template while preserving the user's strokes."""
         template, ref_norm = self._load_normalized_reference(reference_label)
+        self._was_corrected = bool(was_corrected)
+        self._adaptive_note = adaptive_note.strip()
         self._apply_reference_state(reference_label, template, ref_norm, confidence)
         self._update_display()
 
@@ -480,7 +566,11 @@ class XAIExplainPanel(QWidget):
         self._confidence = None
         self._user_norm = ()
         self._ref_norm = ()
+        self._was_corrected = False
+        self._adaptive_note = ""
         self._summary_label.setText("Quỹ đạo đối chiếu")
+        self._guidance_label.clear()
+        self._guidance_label.setVisible(False)
         self._canvas.set_strokes((), ())
 
     def render_canvas_image(self, size: int = 200) -> QImage:
@@ -506,6 +596,24 @@ class XAIExplainPanel(QWidget):
             self._summary_label.setText(
                 f"Quỹ đạo: '{self._reference_label}'{conf_suffix} · {user_count}/{ref_count} nét"
             )
+            guidance = analyze_trajectory_guidance(
+                self._user_norm,
+                self._ref_norm,
+                reference_label=self._reference_label,
+                confidence=self._confidence,
+                user_stroke_count=user_count,
+                ref_stroke_count=ref_count,
+                was_corrected=self._was_corrected,
+            )
+            lines = [line for line in (self._adaptive_note, guidance) if line]
+            combined = "\n".join(lines)
+            self._guidance_label.setText(combined)
+            self._guidance_label.setVisible(bool(combined))
         elif self._reference_label is not None:
             self._summary_label.setText(f"Quỹ đạo: '{self._reference_label}' · {ref_count} nét")
+            self._guidance_label.clear()
+            self._guidance_label.setVisible(False)
+        else:
+            self._guidance_label.clear()
+            self._guidance_label.setVisible(False)
         self._canvas.set_strokes(self._user_norm, self._ref_norm)

@@ -47,6 +47,11 @@ from airwriting.experiment.runner_session import (
 )
 from airwriting.experiment.schedule import generate_participant_schedule
 from airwriting.experiment.telemetry import TelemetryCsvWriter
+from airwriting.interaction.fatigue import (
+    FatigueStatus,
+    GorillaArmMonitor,
+    PersonalConfusionTracker,
+)
 from airwriting.interaction.hand_pose import (
     HandDistanceStatus,
     HandPose,
@@ -207,6 +212,8 @@ class MainWindow(QMainWindow):
         self._hand_pose = HandPose.UNKNOWN
         self._hand_distance = HandDistanceStatus.UNKNOWN
         self._pose_debouncer = PoseDebouncer(debounce_s=config.m2_gesture.debounce_s)
+        self._fatigue_monitor = GorillaArmMonitor()
+        self._confusion_tracker = PersonalConfusionTracker()
         self._tracker: HandTracker | None = None
         self._worker: CameraWorker | None = None
 
@@ -596,6 +603,14 @@ class MainWindow(QMainWindow):
         return self._hand_distance
 
     @property
+    def fatigue_status(self) -> FatigueStatus:
+        return self._fatigue_monitor.status
+
+    @property
+    def confusion_tracker(self) -> PersonalConfusionTracker:
+        return self._confusion_tracker
+
+    @property
     def can_restore_cleared_text(self) -> bool:
         return bool(
             self._app_mode is AppMode.DEMO
@@ -729,7 +744,7 @@ class MainWindow(QMainWindow):
                 f"{self._active_mechanism_id.short_label} · Tay {self._handedness.display_label}"
             )
         compact_icons = {
-            DemoMechanismId.M2: "🤏 Chụm viết  ·  ✋ Mở nhấc  ·  🖐 Xòe chốt",
+            DemoMechanismId.M2: "🤏 Chụm viết  ·  ✋ Mở nhấc  ·  ⏱ Ngưng / hạ tay chốt",
             DemoMechanismId.M1: "● Giữ viết  ·  ○ Giữ nhấc  ·  ⏱ Tự chốt",
             DemoMechanismId.M3: "␣ Giữ viết  ·  ␣ Nhả  ·  ↵ Chốt",
         }[self._active_mechanism_id]
@@ -932,14 +947,31 @@ class MainWindow(QMainWindow):
         if not self._can_replace_last_char or not (0 <= rank_index < len(self._last_predictions)):
             return
         chosen = self._last_predictions[rank_index]
+        predicted_top1 = self._last_predictions[0].label
         if self._text_buffer.replace_last(chosen.label):
             self._selected_prediction_index = rank_index
             self._expire_undo_clear_buffer()
             self._sync_output_text()
             if self._top3_dwell.is_active:
                 self._top3_dwell.set_selected_index(rank_index)
+            if chosen.label != predicted_top1:
+                self._confusion_tracker.record_correction(predicted_top1, chosen.label)
+            adaptive_note = self._confusion_tracker.adaptive_hint_for(
+                chosen.label,
+                [pred.label for pred in self._last_predictions if pred.label != chosen.label],
+            )
+            if not adaptive_note and chosen.label != predicted_top1:
+                adaptive_note = self._confusion_tracker.adaptive_hint_for(
+                    predicted_top1,
+                    [chosen.label],
+                )
             try:
-                self.xai_panel.set_reference_label(chosen.label, confidence=chosen.confidence)
+                self.xai_panel.set_reference_label(
+                    chosen.label,
+                    confidence=chosen.confidence,
+                    was_corrected=(chosen.label != predicted_top1),
+                    adaptive_note=adaptive_note,
+                )
             except KeyError:
                 self.xai_panel.clear()
             self._show_feedback(f"Đã chọn Top-{rank_index + 1}: {chosen.label}")
@@ -980,11 +1012,16 @@ class MainWindow(QMainWindow):
             low_confidence=self._is_low_confidence,
         )
 
+        adaptive_note = self._confusion_tracker.adaptive_hint_for(
+            predictions[0].label,
+            [pred.label for pred in predictions[1:]],
+        )
         try:
             self.xai_panel.set_comparison(
                 cleaned_sample,
                 predictions[0].label,
                 confidence=predictions[0].confidence,
+                adaptive_note=adaptive_note,
             )
         except KeyError:
             self.xai_panel.clear()
@@ -1324,6 +1361,8 @@ class MainWindow(QMainWindow):
                 DwellButtonState(regions=self._dwell_buttons.regions)
             )
         else:
+            self._fatigue_monitor.reset()
+            self._camera_view.set_fatigue_banner("")
             self._lab_dwell.clear()
             self._camera_view.set_lab_dwell_state(None)
             self._camera_view.set_dwell_button_state(None)
@@ -1703,6 +1742,16 @@ class MainWindow(QMainWindow):
             aspect_ratio=self._frame_aspect_ratio,
         )
         self._set_hand_distance(distance_status)
+        if self._app_mode is AppMode.DEMO:
+            fatigue = self._fatigue_monitor.update(
+                result.state is not TrackingState.OUT_OF_RANGE,
+                result.timestamp,
+            )
+            self._camera_view.set_fatigue_banner(
+                fatigue.message if fatigue.should_suggest_rest else ""
+            )
+        else:
+            self._camera_view.set_fatigue_banner("")
 
         is_inking = (
             self._interaction_snapshot is not None
