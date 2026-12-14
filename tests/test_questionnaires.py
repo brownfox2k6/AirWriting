@@ -499,3 +499,55 @@ def test_sus_ranking_form_widget_blocks_incomplete_and_duplicate_ranks(
     finally:
         widget.close()
         qt_app.processEvents()
+
+
+def test_questionnaire_forms_ergonomic_shortcuts_quick_picks_and_reset_ranking(
+    qt_app: QCoreApplication,
+) -> None:
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtWidgets import QGroupBox, QPushButton
+
+    from airwriting.ui.questionnaire_forms import (
+        BorgFormWidget,
+        NasaTlxFormWidget,
+        SusRankingFormWidget,
+    )
+
+    borg = BorgFormWidget()
+    borg_submitted: list[float] = []
+    borg.submitted.connect(borg_submitted.append)
+    nasa = NasaTlxFormWidget()
+    sus = SusRankingFormWidget()
+    try:
+        # 1. BorgFormWidget supports digit keys 0..9 + Enter to submit quickly
+        QTest.keyClick(borg, Qt.Key.Key_4)
+        assert borg.value() == pytest.approx(4.0)
+        assert borg.submit_button.isEnabled() is True
+        QTest.keyClick(borg, Qt.Key.Key_Return)
+        assert borg_submitted == [pytest.approx(4.0)]
+
+        # 2. NasaTlxFormWidget supports 1-click preset chips & click-to-jump slider groove
+        nasa.show()
+        qt_app.processEvents()
+        zero_chips = [btn for btn in nasa.findChildren(QPushButton) if btn.text() == "25"]
+        assert len(zero_chips) == len(NASA_TLX_SUBSCALES)
+        zero_chips[0].click()
+        assert nasa.sliders[NASA_TLX_SUBSCALES[0]].value() == 25
+
+        phys_slider = nasa.sliders[NASA_TLX_SUBSCALES[1]]
+        click_pos = QPoint(max(2, phys_slider.width() - 4), phys_slider.height() // 2)
+        QTest.mouseClick(phys_slider, Qt.MouseButton.LeftButton, pos=click_pos)
+        assert phys_slider.value() >= 85
+        assert nasa.sliders[NASA_TLX_SUBSCALES[1]].value() % 5 == 0
+
+        # 3. SusRankingFormWidget avoids clipped QGroupBox titles and resets ranking in 1 click
+        assert sus.findChildren(QGroupBox) == []
+        sus.set_ranking("M2", "M3", "M1")
+        assert sus.ranking() == ("M2", "M3", "M1")
+        sus.reset_ranking_button.click()
+        assert sus.ranking() is None
+    finally:
+        borg.close()
+        nasa.close()
+        sus.close()
+        qt_app.processEvents()

@@ -3148,14 +3148,23 @@ def test_main_window_experiment_runner_gui_session_initializer_and_expanded_layo
         assert list(tmp_path.iterdir()) == []
         assert "Invalid participant_id" in runner.message_label.text()
 
-        # Valid participant ID initializes CSV session directly from GUI and unlocks Start.
-        runner.participant_input.setText("P01")
+        # Lowercase / numeric shorthand participant IDs normalize cleanly to P01 and unlock Start.
+        runner.participant_input.setText("1")
+        runner.create_session_button.click()
+        qt_app.processEvents()
+        assert runner.participant_input.text() == "P01"
+        assert runner.start_button.isEnabled() is True
+        assert runner.start_button.property("role") == "primary"
+
+        # Explicit P01 re-initializes cleanly on the normalized ID and unlocks Start.
+        runner.participant_input.setText("p01")
         runner.create_session_button.click()
         qt_app.processEvents()
 
         session = window.experiment_session()
         assert session is not None
         assert session.state is RunnerState.SETUP
+        assert runner.participant_input.text() == "P01"
         assert session.official_csv_path.parent.name.startswith("P01_")
         assert session.official_csv_path.exists()
         assert runner.start_button.isEnabled() is True

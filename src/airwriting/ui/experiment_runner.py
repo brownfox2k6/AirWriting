@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -37,6 +38,20 @@ from airwriting.ui.questionnaire_forms import (
     SusRankingSubmission,
 )
 from airwriting.ui.theme import ACCENT_HOVER, BG_ELEVATED, BORDER_SUBTLE
+
+
+def normalize_participant_id_input(raw: str) -> str:
+    """Normalize shorthand/lowercase participant IDs (e.g., ``'p1'``, ``'1'`` -> ``'P01'``)."""
+    cleaned = raw.strip().upper()
+    if not cleaned:
+        return ""
+    if re.fullmatch(r"[0-9]+", cleaned):
+        digits = cleaned
+    elif re.fullmatch(r"P[0-9]+", cleaned):
+        digits = cleaned[1:]
+    else:
+        return cleaned
+    return f"P{int(digits):02d}" if len(digits) <= 2 else f"P{digits}"
 
 
 def format_countdown_mmss(seconds: float) -> str:
@@ -90,6 +105,19 @@ _MESSAGE_TRANSLATIONS: dict[str, str] = {
     "Rest before the next mechanism block.": "Nghỉ tay trước khi sang cơ chế tiếp theo.",
     "Next mechanism block is ready.": "Block cơ chế tiếp theo đã sẵn sàng.",
 }
+
+
+def _center_constrained(widget: QWidget, parent: QWidget, *, max_width: int = 860) -> QWidget:
+    """Wrap ``widget`` in a responsive row centered up to ``max_width`` pixels."""
+    widget.setMaximumWidth(max_width)
+    container = QWidget(parent)
+    row = QHBoxLayout(container)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(0)
+    row.addStretch(1)
+    row.addWidget(widget, stretch=100)
+    row.addStretch(1)
+    return container
 
 
 def _format_runner_message(state: RunnerViewState) -> str:
@@ -200,6 +228,7 @@ class ExperimentRunnerWidget(QWidget):
         # Shared session status header
         self.participant_input = QLineEdit("P01", self)
         self.participant_input.setObjectName("experimentParticipantId")
+        self.participant_input.setPlaceholderText("VD: P01, P02...")
         self.participant_input.setMinimumWidth(0)
         self.participant_label = QLabel("P01", self)
         self.participant_label.hide()
@@ -257,7 +286,9 @@ class ExperimentRunnerWidget(QWidget):
         self.attempt_label.setWordWrap(True)
 
         self.start_button = QPushButton("Bắt đầu phiên", self)
+        self.start_button.setProperty("role", "primary")
         self.begin_block_button = QPushButton("Bắt đầu block", self)
+        self.begin_block_button.setProperty("role", "primary")
         self.start_button.clicked.connect(self._start_session)
         self.begin_block_button.clicked.connect(self._begin_block)
         self.begin_block_button.setEnabled(False)
@@ -316,12 +347,13 @@ class ExperimentRunnerWidget(QWidget):
         self.pre_borg_form.submitted.connect(self._on_pre_borg_submitted)
         pre_borg_layout = QVBoxLayout(self._pre_borg_page)
         pre_borg_layout.setContentsMargins(0, 0, 0, 0)
-        pre_borg_layout.addWidget(self.pre_borg_form)
+        pre_borg_layout.addWidget(_center_constrained(self.pre_borg_form, self._pre_borg_page))
         pre_borg_layout.addStretch(1)
 
         # Page 2: POST_BLOCK / REST_NEXT_BLOCK (countdown + inline skip confirm + Borg/NASA-TLX)
         self._post_block_page = QWidget(self)
-        self.rest_banner = QFrame(self._post_block_page)
+        post_inner = QWidget(self._post_block_page)
+        self.rest_banner = QFrame(post_inner)
         self.rest_banner.setObjectName("restBanner")
         self.rest_banner.setFrameShape(QFrame.Shape.StyledPanel)
         self.rest_banner.setStyleSheet(
@@ -343,7 +375,7 @@ class ExperimentRunnerWidget(QWidget):
         self.rest_ergonomic_tip_label.setStyleSheet(
             "color: #cbd5e1; font-size: 13px; font-weight: normal;"
         )
-        self.skip_rest_button = QPushButton("Bỏ qua nghỉ (Điều phối viên)", self._post_block_page)
+        self.skip_rest_button = QPushButton("Bỏ qua nghỉ (Điều phối viên)", post_inner)
         self.skip_rest_button.setStyleSheet(
             "QPushButton { background-color: transparent; color: #94A3B8; "
             "border: 1px solid #334155; border-radius: 6px; padding: 4px 8px; "
@@ -352,7 +384,7 @@ class ExperimentRunnerWidget(QWidget):
         )
         self.skip_rest_button.clicked.connect(self._request_skip_rest_confirmation)
 
-        self.skip_confirm_bar = QWidget(self._post_block_page)
+        self.skip_confirm_bar = QWidget(post_inner)
         self.skip_confirm_label = QLabel(
             "Xác nhận điều phối viên muốn bỏ qua thời gian nghỉ?",
             self.skip_confirm_bar,
@@ -379,7 +411,7 @@ class ExperimentRunnerWidget(QWidget):
         rest_banner_layout.addWidget(self.rest_countdown_label)
         rest_banner_layout.addWidget(self.rest_ergonomic_tip_label)
 
-        self._post_form_stack = _AdaptiveStack(self._post_block_page)
+        self._post_form_stack = _AdaptiveStack(post_inner)
         self.post_borg_form = BorgFormWidget(
             self._post_form_stack,
             title="Borg CR10 — Sau block",
@@ -400,13 +432,18 @@ class ExperimentRunnerWidget(QWidget):
         self._post_form_stack.addWidget(self.nasa_tlx_form)
         self._post_form_stack.addWidget(self._rest_only_label)
 
+        post_inner_layout = QVBoxLayout(post_inner)
+        post_inner_layout.setContentsMargins(0, 0, 0, 0)
+        post_inner_layout.setSpacing(8)
+        post_inner_layout.addWidget(self.rest_banner)
+        post_inner_layout.addWidget(self.skip_rest_button, alignment=Qt.AlignmentFlag.AlignRight)
+        post_inner_layout.addWidget(self.skip_confirm_bar)
+        post_inner_layout.addWidget(self._post_form_stack)
+
         post_block_layout = QVBoxLayout(self._post_block_page)
         post_block_layout.setContentsMargins(0, 0, 0, 0)
         post_block_layout.setSpacing(8)
-        post_block_layout.addWidget(self.rest_banner)
-        post_block_layout.addWidget(self.skip_rest_button, alignment=Qt.AlignmentFlag.AlignRight)
-        post_block_layout.addWidget(self.skip_confirm_bar)
-        post_block_layout.addWidget(self._post_form_stack)
+        post_block_layout.addWidget(_center_constrained(post_inner, self._post_block_page))
         post_block_layout.addStretch(1)
 
         # Page 3: END_SESSION SUS + Preference Ranking (#40)
@@ -415,7 +452,9 @@ class ExperimentRunnerWidget(QWidget):
         self.sus_ranking_form.submitted.connect(self._on_sus_submitted)
         end_session_layout = QVBoxLayout(self._end_session_page)
         end_session_layout.setContentsMargins(0, 0, 0, 0)
-        end_session_layout.addWidget(self.sus_ranking_form)
+        end_session_layout.addWidget(
+            _center_constrained(self.sus_ranking_form, self._end_session_page)
+        )
 
         # Page 4: FINISHED summary
         self._finished_page = QWidget(self)
@@ -519,6 +558,27 @@ class ExperimentRunnerWidget(QWidget):
     def _request_create_session(self) -> None:
         self.create_session_requested.emit(self.output_dir_input.text().strip())
 
+    def set_status_message(
+        self,
+        text: str,
+        *,
+        kind: Literal["neutral", "ok", "error"] = "neutral",
+    ) -> None:
+        """Update status ``message_label`` text with high-contrast error/ready styling."""
+        self.message_label.setText(text)
+        if kind == "error":
+            self.message_label.setStyleSheet(
+                "background-color: #450A0A; color: #FECACA; border: 1px solid #EF4444; "
+                "border-radius: 6px; padding: 5px 7px; font-weight: 600;"
+            )
+        elif kind == "ok":
+            self.message_label.setStyleSheet(
+                "background-color: #064E3B; color: #A7F3D0; border: 1px solid #10D692; "
+                "border-radius: 6px; padding: 5px 7px; font-weight: 600;"
+            )
+        else:
+            self.message_label.setStyleSheet("")
+
     def stop_timers(self) -> None:
         """Stop transient facilitator timers and restore idle corner bar styling."""
         self._indicator_timer.stop()
@@ -602,10 +662,13 @@ class ExperimentRunnerWidget(QWidget):
     def _start_session(self) -> None:
         if self._session is None:
             return
+        participant_id = normalize_participant_id_input(self.participant_input.text())
+        if participant_id and participant_id != self.participant_input.text():
+            self.participant_input.setText(participant_id)
         try:
-            state = self._session.start(self.participant_input.text().strip())
+            state = self._session.start(participant_id)
         except (ValueError, RuntimeError) as exc:
-            self.message_label.setText(str(exc))
+            self.set_status_message(str(exc), kind="error")
             return
         self._render(state)
         self.state_changed.emit(state)
@@ -700,8 +763,9 @@ class ExperimentRunnerWidget(QWidget):
             self.session_setup_bar.setVisible(True)
             self.start_button.setEnabled(False)
             self.begin_block_button.setEnabled(False)
-            self.message_label.setText(
-                "Nhập mã người tham gia, chọn thư mục CSV và bấm 'Tạo phiên mới'."
+            self.set_status_message(
+                "Nhập mã người tham gia, chọn thư mục CSV và bấm 'Tạo phiên mới'.",
+                kind="neutral",
             )
             self._phase_stack.setCurrentWidget(self._trial_page)
             self.updateGeometry()
@@ -746,7 +810,7 @@ class ExperimentRunnerWidget(QWidget):
             if state.block_index and state.total_blocks
             else "—"
         )
-        self.message_label.setText(_format_runner_message(state))
+        self.set_status_message(_format_runner_message(state), kind="neutral")
         show_setup = state.state in (RunnerState.SETUP, RunnerState.FINISHED)
         self.session_setup_bar.setVisible(show_setup)
         self.start_button.setEnabled(state.state is RunnerState.SETUP and self._session is not None)

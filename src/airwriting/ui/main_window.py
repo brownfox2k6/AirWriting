@@ -84,6 +84,7 @@ from airwriting.ui.earcons import EarconPlayer
 from airwriting.ui.experiment_runner import (
     DEFAULT_EXPERIMENT_OUTPUT_DIR,
     ExperimentRunnerWidget,
+    normalize_participant_id_input,
 )
 from airwriting.ui.lab_lookup import (
     LabCatalog,
@@ -1135,11 +1136,16 @@ class MainWindow(QMainWindow):
         output_dir: Path | str | None = None,
     ) -> RunnerSession | None:
         """Create and attach a fresh Experiment Runner session from GUI participant/folder."""
-        participant_id = self.experiment_runner_widget.participant_input.text().strip()
+        participant_id = normalize_participant_id_input(
+            self.experiment_runner_widget.participant_input.text()
+        )
         try:
             generate_participant_schedule(participant_id, self._config)
         except (ValueError, RuntimeError) as exc:
-            self.experiment_runner_widget.message_label.setText(str(exc))
+            self.experiment_runner_widget.set_status_message(
+                f"Không tạo được phiên: {exc}",
+                kind="error",
+            )
             return None
 
         if output_dir is not None and str(output_dir).strip():
@@ -1163,12 +1169,16 @@ class MainWindow(QMainWindow):
                 recognizer=self._recognizer if self._custom_recognizer_injected else None,
             )
         except (ValueError, OSError, RuntimeError) as exc:
-            self.experiment_runner_widget.message_label.setText(str(exc))
+            self.experiment_runner_widget.set_status_message(
+                f"Không tạo được phiên: {exc}",
+                kind="error",
+            )
             return None
 
         self.experiment_runner_widget.participant_input.setText(participant_id)
-        self.experiment_runner_widget.message_label.setText(
-            f"Đã tạo phiên {participant_id} ({session_dir.name}) — bấm 'Bắt đầu phiên' để bắt đầu."
+        self.experiment_runner_widget.set_status_message(
+            f"Đã tạo phiên {participant_id} ({session_dir.name}) — bấm 'Bắt đầu phiên' để bắt đầu.",
+            kind="ok",
         )
         return session
 

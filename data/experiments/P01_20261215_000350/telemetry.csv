@@ -1,0 +1,1 @@
+participant_id,order_group,mechanism,code_index,char_target,char_type,attempt_no,task_time_s,success_stroke_time_s,predicted_top1,confidence,is_correct,task_completed,rewrite_count,auto_false_start,obs_false_start,auto_false_end,obs_false_end,num_strokes,notes
