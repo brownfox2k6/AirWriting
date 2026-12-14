@@ -1,6 +1,13 @@
 """Interaction mechanisms, hand pose classification, and state machines."""
 
-from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
+from airwriting.interaction.hand_pose import (
+    HandDistanceStatus,
+    HandPose,
+    PoseDebouncer,
+    classify_hand_distance,
+    classify_hand_pose,
+    compute_palm_scale,
+)
 from airwriting.interaction.m1_dwell import M1DwellMechanism
 from airwriting.interaction.m2_gesture import M2GestureMechanism
 from airwriting.interaction.state_machine import (
@@ -11,6 +18,7 @@ from airwriting.interaction.state_machine import (
 )
 
 __all__ = [
+    "HandDistanceStatus",
     "HandPose",
     "InteractionMechanism",
     "InteractionSnapshot",
@@ -19,5 +27,7 @@ __all__ = [
     "M2GestureMechanism",
     "PoseDebouncer",
     "StrokeCanvasBuffer",
+    "classify_hand_distance",
     "classify_hand_pose",
+    "compute_palm_scale",
 ]

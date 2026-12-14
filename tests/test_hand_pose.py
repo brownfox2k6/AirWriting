@@ -6,7 +6,14 @@ import math
 
 import pytest
 
-from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
+from airwriting.interaction.hand_pose import (
+    HandDistanceStatus,
+    HandPose,
+    PoseDebouncer,
+    classify_hand_distance,
+    classify_hand_pose,
+    compute_palm_scale,
+)
 
 
 def _build_hand_landmarks(
@@ -232,3 +239,38 @@ def test_pose_debouncer_supports_zero_threshold_runtime_update_reset_and_validat
         PoseDebouncer(debounce_s=-0.01)
     with pytest.raises(ValueError):
         immediate.set_debounce_s(-0.1)
+
+
+def test_compute_palm_scale_and_classify_hand_distance() -> None:
+    base = _build_hand_landmarks(index=True)
+    # Default fixture has wrist=(0.50, 0.70, 0.0) and middle MCP=(0.50, 0.55, 0.0) -> 0.15
+    assert compute_palm_scale(base) == pytest.approx(0.15)
+    assert classify_hand_distance(base) is HandDistanceStatus.OPTIMAL
+    assert HandDistanceStatus.OPTIMAL.display_label == "Khoảng cách chuẩn"
+
+    far_hand = _transform_landmarks(base, scale=0.5)  # palm scale ~0.075 < 0.10
+    close_hand = _transform_landmarks(base, scale=2.2)  # palm scale ~0.33 > 0.30
+    assert classify_hand_distance(far_hand) is HandDistanceStatus.TOO_FAR
+    assert classify_hand_distance(close_hand) is HandDistanceStatus.TOO_CLOSE
+
+    # Degenerate or missing landmarks classify cleanly as UNKNOWN
+    degenerate = [(0.5, 0.5, 0.0) for _ in range(21)]
+    assert compute_palm_scale(None) is None
+    assert compute_palm_scale(base[:20]) is None
+    assert compute_palm_scale(degenerate) is None
+    assert classify_hand_distance(None) is HandDistanceStatus.UNKNOWN
+    assert classify_hand_distance(degenerate) is HandDistanceStatus.UNKNOWN
+
+    # Aspect ratio compensates compressed horizontal palm on widescreen webcam
+    rotated = _transform_landmarks(base, angle_deg=90.0)
+    widescreen_optimal = [(0.5 + (x - 0.5) / (16.0 / 9.0), y, z) for x, y, z in rotated]
+    assert classify_hand_distance(widescreen_optimal, aspect_ratio=16.0 / 9.0) is (
+        HandDistanceStatus.OPTIMAL
+    )
+
+    with pytest.raises(ValueError):
+        compute_palm_scale(base, aspect_ratio=0.0)
+    with pytest.raises(ValueError):
+        classify_hand_distance(base, too_far_max=0.25, too_close_min=0.20)
+    with pytest.raises(ValueError):
+        classify_hand_distance(base, too_far_max=0.0)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtCore import QPointF, QRect, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter
 
 from airwriting.interaction.state_machine import InteractionState
@@ -10,6 +10,7 @@ from airwriting.ui.visual_feedback import (
     STATE_VISUAL_STYLES,
     STROKE_COLOR_PALETTE,
     CursorShape,
+    compute_cursor_badge_rect,
     draw_dual_coded_cursor,
     draw_stroke_polyline,
     get_state_style,
@@ -105,3 +106,48 @@ def test_draw_stroke_polyline_and_dual_coded_cursor_render_offscreen_pixels() ->
 
     # Start-point marker at (20, 40) renders visibly over the background
     assert image.pixelColor(20, 40) != bg
+
+
+def test_cursor_badge_flips_inside_bounds_and_avoids_obstacle_rect() -> None:
+    bounds = QRect(40, 20, 400, 300)
+
+    # Plenty of room on the right -> places badge on the right of cursor
+    right_rect = compute_cursor_badge_rect(180, 140, 80, 20, bounds=bounds)
+    assert right_rect.left() > 180
+    assert bounds.contains(right_rect)
+
+    # Near right ROI boundary -> flips automatically to the left of cursor within bounds
+    flipped_edge = compute_cursor_badge_rect(410, 140, 80, 20, bounds=bounds)
+    assert flipped_edge.right() <= bounds.right()
+    assert flipped_edge.left() >= bounds.left()
+    assert flipped_edge.left() < 410
+
+    # Near right autocomplete cards (avoid_rect) -> flips left to avoid occlusion
+    avoid = QRect(310, 100, 120, 120)
+    flipped_avoid = compute_cursor_badge_rect(280, 140, 80, 20, bounds=bounds, avoid_rect=avoid)
+    assert bounds.contains(flipped_avoid)
+    assert not flipped_avoid.intersects(avoid)
+    assert flipped_avoid.left() < 280
+
+    # draw_dual_coded_cursor returns placed QRect (and None for HIDDEN)
+    image = QImage(480, 360, QImage.Format.Format_ARGB32)
+    image.fill(QColor(18, 20, 24))
+    painter = QPainter(image)
+    assert (
+        draw_dual_coded_cursor(
+            painter, QPointF(100.0, 100.0), InteractionState.OUT_OF_RANGE, bounds=bounds
+        )
+        is None
+    )
+    drawn = draw_dual_coded_cursor(
+        painter,
+        QPointF(420.0, 150.0),
+        InteractionState.INKING,
+        bounds=bounds,
+    )
+    painter.end()
+    assert drawn is not None
+    assert bounds.contains(drawn)
+    assert drawn.left() < 420
+    corner_bg = image.pixelColor(drawn.left() + 2, drawn.top() + 2)
+    assert corner_bg.red() < 80 and corner_bg.green() < 80 and corner_bg.blue() < 80

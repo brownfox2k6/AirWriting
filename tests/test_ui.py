@@ -2982,3 +2982,707 @@ def test_main_window_experiment_runner_hotkeys_focus_tick_and_m3_form_isolation(
         window.close()
         qt_app.processEvents()
     assert not runner._indicator_timer.isActive()
+
+
+def test_main_window_experiment_runner_gui_session_initializer_and_expanded_layout(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    from airwriting.core.trajectory import CharacterSample
+    from airwriting.experiment.runner_session import RunnerState
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.main_window import AppMode
+
+    class TargetRecognizer:
+        def __init__(self) -> None:
+            self.window: MainWindow | None = None
+
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample, k
+            assert self.window is not None
+            session = self.window.experiment_session()
+            assert session is not None
+            return [Prediction(session.view.target_char, 95.0)]
+
+    config = load_config(overrides={"experiment": {"rest_duration_s": 120.0}})
+    recognizer = TargetRecognizer()
+    window = MainWindow(config, recognizer=recognizer, auto_start=False)
+    recognizer.window = window
+    window.show()
+    window.experiment_mode_button.click()
+    qt_app.processEvents()
+
+    runner = window.experiment_runner_widget
+    try:
+        # Camera selector / probing UI is intentionally absent.
+        assert not hasattr(window, "camera_selector")
+        assert not hasattr(window, "refresh_cameras_button")
+
+        # Non-layouted participant_label stays hidden so "P00" never overlaps "Participant".
+        assert runner.participant_label.isHidden() is True
+
+        assert window.experiment_session() is None
+        assert runner.session_setup_bar.isVisible() is True
+        assert runner.start_button.isEnabled() is False
+        assert window.is_experiment_expanded is False
+        assert window.camera_view.isVisible() is True
+        assert runner.minimumSizeHint().width() <= window._experiment_scroll.viewport().width()
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+        assert window._experiment_scroll.verticalScrollBar().maximum() == 0
+
+        # Invalid participant ID shows error without creating output directory or session.
+        runner.output_dir_input.setText(str(tmp_path))
+        runner.participant_input.setText("BAD")
+        runner.create_session_button.click()
+        qt_app.processEvents()
+        assert window.experiment_session() is None
+        assert runner.start_button.isEnabled() is False
+        assert list(tmp_path.iterdir()) == []
+        assert "Invalid participant_id" in runner.message_label.text()
+
+        # Valid participant ID initializes CSV session directly from GUI and unlocks Start.
+        runner.participant_input.setText("P01")
+        runner.create_session_button.click()
+        qt_app.processEvents()
+
+        session = window.experiment_session()
+        assert session is not None
+        assert session.state is RunnerState.SETUP
+        assert session.official_csv_path.parent.name.startswith("P01_")
+        assert session.official_csv_path.exists()
+        assert runner.start_button.isEnabled() is True
+        assert window.is_experiment_expanded is False
+        assert window.camera_view.isVisible() is True
+        assert runner.minimumSizeHint().width() <= window._experiment_scroll.viewport().width()
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+        assert window._experiment_scroll.verticalScrollBar().maximum() == 0
+
+        # Start -> PRE_BLOCK (Borg Pre): expands questionnaire to center stage and hides camera.
+        runner.start_button.click()
+        qt_app.processEvents()
+        assert session.state is RunnerState.PRE_BLOCK
+        assert window.is_experiment_expanded is True
+        assert window.camera_view.isVisible() is False
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+
+        # Submit pre-block Borg -> returns to compact sidebar + visible camera for Begin Block.
+        runner.pre_borg_form.set_value(1.0)
+        runner.pre_borg_form.submit_button.click()
+        qt_app.processEvents()
+        assert window.is_experiment_expanded is False
+        assert window.camera_view.isVisible() is True
+        assert runner.minimumSizeHint().width() <= window._experiment_scroll.viewport().width()
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+        assert window._experiment_scroll.verticalScrollBar().maximum() == 0
+
+        # Begin block -> WARM_UP / FORMAL_CODES keep camera visible & compact sidebar.
+        runner.begin_block_button.click()
+        qt_app.processEvents()
+        assert session.state is RunnerState.WARM_UP
+        assert window.is_experiment_expanded is False
+        assert window.camera_view.isVisible() is True
+        assert runner.minimumSizeHint().width() <= window._experiment_scroll.viewport().width()
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+        assert window._experiment_scroll.verticalScrollBar().maximum() == 0
+
+        # Advance 3 blocks by committing samples cleanly and submitting expanded questionnaires.
+        def _fresh_sample() -> CharacterSample:
+            return CharacterSample(
+                label="0",
+                writer_id="live",
+                mechanism="M1_dwell",
+                roi_size=(640, 480),
+                strokes=(),
+            )
+
+        tlx_vals = {
+            "mental": 30.0,
+            "physical": 35.0,
+            "temporal": 25.0,
+            "performance": 40.0,
+            "effort": 45.0,
+            "frustration": 20.0,
+        }
+        for block_idx in range(1, 4):
+            if block_idx > 1:
+                assert session.state is RunnerState.PRE_BLOCK
+                assert window.is_experiment_expanded is True
+                assert window.camera_view.isVisible() is False
+                assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+                runner.pre_borg_form.set_value(float(block_idx))
+                runner.pre_borg_form.submit_button.click()
+                qt_app.processEvents()
+                assert window.is_experiment_expanded is False
+                assert window.camera_view.isVisible() is True
+                assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+                assert window._experiment_scroll.verticalScrollBar().maximum() == 0
+                runner.begin_block_button.click()
+                qt_app.processEvents()
+
+            now = time.perf_counter() + 1.0
+            for trial_idx in range(20):
+                now += 0.1
+                view = session.on_committed_sample(_fresh_sample(), timestamp_s=now)
+                if trial_idx == 3:
+                    assert view.state is RunnerState.FORMAL_CODES
+                    window._on_runner_state_changed(view)
+                    qt_app.processEvents()
+                    assert window.is_experiment_expanded is False
+                    assert window.camera_view.isVisible() is True
+                    assert runner.minimumSizeHint().width() <= (
+                        window._experiment_scroll.viewport().width()
+                    )
+                    assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+                    assert window._experiment_scroll.verticalScrollBar().maximum() == 0
+
+            window._on_runner_state_changed(session.view)
+            qt_app.processEvents()
+            assert session.state is RunnerState.POST_BLOCK
+            assert window.is_experiment_expanded is True
+            assert window.camera_view.isVisible() is False
+            assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+            if block_idx < 3:
+                assert "Gorilla Arm" in runner.rest_ergonomic_tip_label.text()
+                assert runner.rest_ergonomic_tip_label.isVisible() is True
+
+            runner.post_borg_form.set_value(float(block_idx + 2))
+            runner.post_borg_form.submit_button.click()
+            qt_app.processEvents()
+            assert window.is_experiment_expanded is True
+            assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+
+            runner.nasa_tlx_form.set_values(tlx_vals)
+            runner.nasa_tlx_form.submit_button.click()
+            qt_app.processEvents()
+
+            if block_idx < 3:
+                assert session.state is RunnerState.REST_NEXT_BLOCK
+                assert window.is_experiment_expanded is True
+                assert window.camera_view.isVisible() is False
+                assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+                runner.skip_rest_button.click()
+                runner.confirm_skip_rest_button.click()
+                qt_app.processEvents()
+
+        # After Block 3 -> END_SESSION (SUS + ranking) is expanded with camera hidden.
+        assert session.state is RunnerState.END_SESSION
+        assert window.is_experiment_expanded is True
+        assert window.camera_view.isVisible() is False
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+
+        for q_idx in range(1, 11):
+            runner.sus_ranking_form.set_sus_answer(q_idx, 5 if q_idx % 2 == 1 else 1)
+        runner.sus_ranking_form.set_ranking("M1", "M2", "M3")
+        runner.sus_ranking_form.submit_button.click()
+        qt_app.processEvents()
+
+        # FINISHED stays expanded and brings back session_setup_bar to start another participant.
+        assert session.state is RunnerState.FINISHED
+        assert window.is_experiment_expanded is True
+        assert window.camera_view.isVisible() is False
+        assert runner.session_setup_bar.isVisible() is True
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+
+        # Switching back to Demo Mode restores visible camera and compact 276..296 sidebar.
+        window.demo_mode_button.click()
+        qt_app.processEvents()
+        assert window.app_mode is AppMode.DEMO
+        assert window.is_experiment_expanded is False
+        assert window.camera_view.isVisible() is True
+        assert window._sidebar.minimumWidth() == 276
+        assert window._sidebar.maximumWidth() == 296
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_camera_view_feedback_banner_expands_and_wraps_for_mobilenet_switch_message(
+    qt_app: QCoreApplication,
+) -> None:
+    from PyQt6.QtGui import QFontMetrics
+
+    from airwriting.core.trajectory import CharacterSample
+    from airwriting.recognition.base import Prediction
+
+    roi = ROIConfig(x_min=0.15, y_min=0.15, x_max=0.85, y_max=0.85)
+    widget = CameraViewWidget(roi)
+    widget.resize(960, 540)
+    frame = QImage(640, 480, QImage.Format.Format_RGB888)
+    frame.fill(0)
+    widget.set_frame(frame)
+
+    msg = "Đã chuyển mô hình nhận diện: MobileNetV3"
+    widget.set_feedback_banner(msg)
+    widget.grab()
+
+    v_rect = widget.video_rect()
+    rect = widget.feedback_banner_rect()
+    assert v_rect is not None
+    assert rect is not None
+    text_width = QFontMetrics(widget._feedback_banner_font()).horizontalAdvance(msg)
+    assert rect.width > 220
+    assert rect.width >= text_width
+    assert v_rect.x <= rect.x < rect.right <= v_rect.right
+    assert v_rect.y <= rect.y < rect.bottom <= v_rect.bottom
+
+    # Narrow viewport wraps multi-line vertically instead of clipping horizontally.
+    narrow_widget = CameraViewWidget(roi)
+    narrow_widget.resize(480, 360)
+    narrow_widget.set_frame(frame)
+    long_msg = "Đã chuyển mô hình nhận diện: MobileNetV3 (EMNIST-tuned — phiên bản mở rộng dài)"
+    narrow_widget.set_feedback_banner(long_msg)
+    narrow_widget.grab()
+
+    narrow_v_rect = narrow_widget.video_rect()
+    narrow_rect = narrow_widget.feedback_banner_rect()
+    assert narrow_v_rect is not None
+    assert narrow_rect is not None
+    assert narrow_rect.height > 28
+    assert narrow_v_rect.x <= narrow_rect.x < narrow_rect.right <= narrow_v_rect.right
+    assert narrow_v_rect.y <= narrow_rect.y < narrow_rect.bottom <= narrow_v_rect.bottom
+
+    # End-to-end check on MainWindow switching $P -> MobileNetV3 with live frame present.
+    class FakeRecognizer:
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample, k
+            return [Prediction("0", 90.0)]
+
+    window = MainWindow(
+        load_config(),
+        frame_source_factory=lambda: RepeatingFrameSource(open_ok=True, width=640, height=480),
+        recognizer_factory=lambda _cfg: FakeRecognizer(),
+        auto_start=True,
+    )
+    window.show()
+    qt_app.processEvents()
+    try:
+        assert pump_until(qt_app, lambda: window.camera_view.video_rect() is not None)
+        window.select_recognition_model("dollar_p")
+        window.select_recognition_model("mobilenet_v3")
+        qt_app.processEvents()
+        window.camera_view.grab()
+
+        assert window.camera_view.feedback_banner == msg
+        win_v_rect = window.camera_view.video_rect()
+        win_banner = window.camera_view.feedback_banner_rect()
+        assert win_v_rect is not None
+        assert win_banner is not None
+        assert win_banner.width > 220
+        assert win_v_rect.x <= win_banner.x < win_banner.right <= win_v_rect.right
+        assert win_v_rect.y <= win_banner.y < win_banner.bottom <= win_v_rect.bottom
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_p1_hud_risk_tiered_dwell_soft_undo_handedness_dock_and_onboarding_distance(
+    qt_app: QCoreApplication,
+) -> None:
+    from PyQt6.QtWidgets import QPushButton
+
+    from airwriting.core.tracking import TrackingResult
+    from airwriting.core.trajectory import CharacterSample
+    from airwriting.interaction.hand_pose import HandDistanceStatus
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.dwell_buttons import DEFAULT_CLEAR_ALL_DWELL_S, DwellButtonId
+
+    class SequencedRecognizer:
+        def __init__(self, responses: list[list[Prediction]]) -> None:
+            self._responses = list(responses)
+
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample, k
+            return self._responses.pop(0)
+
+    def _hand(
+        *,
+        handedness: Handedness = Handedness.RIGHT,
+        tip_xy: tuple[float, float] = (0.50, 0.50),
+        scale: float = 1.0,
+    ) -> list[tuple[float, float, float]]:
+        del handedness
+        base = _pose_hand(Handedness.RIGHT, index=True)
+        cx, cy = base.landmarks[0][0], base.landmarks[0][1]
+        pts = [(cx + (x - cx) * scale, cy + (y - cy) * scale, z) for x, y, z in base.landmarks]
+        pts[INDEX_FINGER_TIP] = (tip_xy[0], tip_xy[1], 0.0)
+        return pts
+
+    recognizer = SequencedRecognizer(
+        [
+            [Prediction("A", 94.0), Prediction("4", 4.0), Prediction("R", 2.0)],
+            [Prediction("3", 58.0), Prediction("8", 25.0), Prediction("B", 17.0)],
+        ]
+    )
+    config = load_config()
+    window = MainWindow(
+        config,
+        frame_source_factory=lambda: RepeatingFrameSource(open_ok=True, width=640, height=480),
+        recognizer=recognizer,
+        auto_start=True,
+    )
+    window.show()
+    qt_app.processEvents()
+    try:
+        assert pump_until(qt_app, lambda: window.camera_view.video_rect() is not None)
+
+        # 1. Default Demo Mode still preserves minimalist chrome (1 button & >=70% viewport).
+        assert [btn for btn in window.findChildren(QPushButton) if btn.isVisible()] == [
+            window.facilitator_drawer_button
+        ]
+        assert window.camera_view.width() / max(1, window.width()) >= 0.70
+
+        # 2. Onboarding guide is visible when OUT_OF_RANGE, showing active mechanism M3.
+        assert window.camera_view.is_onboarding_visible is True
+        assert "M3" in window.camera_view.onboarding_title
+        window.camera_view.grab()
+
+        # Enters ROI with optimal palm scale -> onboarding auto-hides, distance = OPTIMAL.
+        optimal_pts = tuple(_hand(tip_xy=(0.50, 0.50), scale=1.0))
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.50, 0.50),
+                frame_point=(0.50, 0.50),
+                roi_point=(0.50, 0.50),
+                landmarks=optimal_pts,
+                timestamp=1.0,
+            )
+        )
+        assert window.camera_view.is_onboarding_visible is False
+        assert window.hand_distance is HandDistanceStatus.OPTIMAL
+        assert window.camera_view.hand_distance is HandDistanceStatus.OPTIMAL
+
+        # Far & close palm scale updates distance indicator properly.
+        far_pts = tuple(_hand(tip_xy=(0.50, 0.50), scale=0.45))
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.50, 0.50),
+                frame_point=(0.50, 0.50),
+                roi_point=(0.50, 0.50),
+                landmarks=far_pts,
+                timestamp=1.1,
+            )
+        )
+        assert window.hand_distance is HandDistanceStatus.TOO_FAR
+
+        close_pts = tuple(_hand(tip_xy=(0.50, 0.50), scale=2.3))
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.50, 0.50),
+                frame_point=(0.50, 0.50),
+                roi_point=(0.50, 0.50),
+                landmarks=close_pts,
+                timestamp=1.2,
+            )
+        )
+        assert window.hand_distance is HandDistanceStatus.TOO_CLOSE
+
+        # 3. Cursor badge near right ROI boundary auto-flips left inside active_roi_rect.
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.82, 0.50),
+                frame_point=(0.82, 0.50),
+                roi_point=(0.98, 0.50),
+                landmarks=optimal_pts,
+                timestamp=1.3,
+            )
+        )
+        window.camera_view.grab()
+        roi_rect = window.camera_view.active_roi_rect()
+        cursor_rect = window.camera_view.cursor_badge_rect
+        assert roi_rect is not None and cursor_rect is not None
+        assert roi_rect.x <= cursor_rect.x < cursor_rect.right <= roi_rect.right
+
+        # 4. Commit 'A' (94%) -> emerald HUD confirmation + 4-slot HUD shows "A".
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.40, 0.40),
+                frame_point=(0.40, 0.40),
+                roi_point=(0.35, 0.40),
+                landmarks=optimal_pts,
+                timestamp=1.4,
+            )
+        )
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.65, 0.60),
+                landmarks=optimal_pts,
+                timestamp=1.5,
+            )
+        )
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.65, 0.60),
+                landmarks=optimal_pts,
+                timestamp=1.55,
+            )
+        )
+        QTest.keyPress(window, Qt.Key.Key_Return)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.65, 0.60),
+                landmarks=optimal_pts,
+                timestamp=1.6,
+            )
+        )
+        assert window.output_text == "A"
+        assert window.camera_view.hud_code_text == "A"
+        assert window.camera_view.hud_code_status == "idle"
+        assert window.camera_view.commit_confirmation is not None
+        assert window.camera_view.commit_confirmation.label == "A"
+        assert window.camera_view.commit_confirmation.low_confidence is False
+        assert window.camera_view.code_hud_rect() is not None
+        assert window.camera_view.commit_confirmation_rect() is not None
+
+        # Starting next stroke (INKING) immediately dismisses commit confirmation HUD.
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.45, 0.45),
+                frame_point=(0.45, 0.45),
+                roi_point=(0.40, 0.45),
+                landmarks=optimal_pts,
+                timestamp=1.7,
+            )
+        )
+        assert window.camera_view.commit_confirmation is None
+
+        # Finish second stroke ('3', 58% low confidence) -> amber HUD with Top-3 hint.
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.65, 0.65),
+                landmarks=optimal_pts,
+                timestamp=1.8,
+            )
+        )
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.65, 0.65),
+                landmarks=optimal_pts,
+                timestamp=1.85,
+            )
+        )
+        QTest.keyPress(window, Qt.Key.Key_Return)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.65, 0.65),
+                landmarks=optimal_pts,
+                timestamp=1.9,
+            )
+        )
+        assert window.output_text == "A3"
+        assert window.camera_view.commit_confirmation is not None
+        assert window.camera_view.commit_confirmation.low_confidence is True
+        assert "Top-3" in window.camera_view.commit_confirmation.hint
+
+        # 5. Handedness switch LEFT mirrors Lab Autocomplete cards to left ROI edge and back.
+        assert window.lab_dwell_controller.dock_side == "right"
+        window.set_handedness(Handedness.LEFT)
+        assert window.lab_dwell_controller.dock_side == "left"
+        left_lab = window.camera_view.lab_dwell_state
+        assert left_lab is not None and left_lab.button_state is not None
+        assert all(reg.x_max <= 0.25 for reg in left_lab.button_state.regions)
+        window.camera_view.grab()
+
+        window.set_handedness(Handedness.RIGHT)
+        assert window.lab_dwell_controller.dock_side == "right"
+        right_lab = window.camera_view.lab_dwell_state
+        assert right_lab is not None and right_lab.button_state is not None
+        assert all(reg.x_min >= 0.75 for reg in right_lab.button_state.regions)
+
+        # 6. Complete matched code 'A3K8' -> HUD shows matched, risk-tiered CLEAR_ALL=0.95s,
+        #    and soft-undo restores wiped code within window.
+        window.append_character("K8")
+        assert window.camera_view.commit_confirmation is None
+        assert window.camera_view.hud_code_text == "A3K8"
+        assert window.camera_view.hud_code_status == "matched"
+        assert (
+            window._dwell_buttons.duration_for(DwellButtonId.CLEAR_ALL) == DEFAULT_CLEAR_ALL_DWELL_S
+        )
+        assert window._dwell_buttons.duration_for(DwellButtonId.UNDO) == 0.5
+
+        window.clear_all_input()
+        assert window.output_text == ""
+        assert window.camera_view.commit_confirmation is None
+        assert window.can_restore_cleared_text is True
+        assert "khôi phục" in window.feedback_message.lower()
+
+        # Feedback banner + TOO_CLOSE active together must not bleed green brush onto corner badges.
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.50, 0.50),
+                frame_point=(0.50, 0.50),
+                roi_point=(0.50, 0.50),
+                landmarks=close_pts,
+                timestamp=2.0,
+            )
+        )
+        badge_img = window.camera_view.grab().toImage()
+        win_v_rect = window.camera_view.video_rect()
+        assert win_v_rect is not None
+        pose_corner = badge_img.pixelColor(win_v_rect.x + 10, win_v_rect.bottom - 28)
+        dist_corner = badge_img.pixelColor(win_v_rect.right - 10, win_v_rect.bottom - 28)
+        assert pose_corner.green() < 100
+        assert dist_corner.green() < 100
+
+        assert window.undo_last_stroke() is True
+        assert window.output_text == "A3K8"
+        assert window.can_restore_cleared_text is False
+
+        # Switching mode hides Demo HUD cleanly.
+        window.experiment_mode_button.click()
+        qt_app.processEvents()
+        assert window.camera_view.hud_code_text is None
+        window.demo_mode_button.click()
+        qt_app.processEvents()
+        assert window.camera_view.hud_code_text == "A3K8"
+    finally:
+        window.close()
+        qt_app.processEvents()
+    assert not window._commit_hud_timer.isActive()
+    assert not window._undo_clear_timer.isActive()
+
+
+def test_demo_mode_backspace_soft_undo_recovery_and_isolation(
+    qt_app: QCoreApplication,
+) -> None:
+    from airwriting.core.tracking import TrackingResult
+
+    config = load_config()
+    window = MainWindow(config, auto_start=False)
+    window.show()
+    qt_app.processEvents()
+    try:
+        window.append_character("A3K8")
+        assert window.output_text == "A3K8"
+
+        # 1. Deleting '8' in Demo Mode arms 4s soft-undo with descriptive feedback.
+        assert window.delete_character_or_clear_canvas() is True
+        assert window.output_text == "A3K"
+        assert window.can_restore_cleared_text is True
+        assert "Đã xóa '8'" in window.feedback_message
+        assert "khôi phục" in window.feedback_message.lower()
+
+        # Calling undo_last_stroke on an empty canvas restores "A3K8" and matched HUD status.
+        assert window.undo_last_stroke() is True
+        assert window.output_text == "A3K8"
+        assert window.camera_view.hud_code_status == "matched"
+        assert window.can_restore_cleared_text is False
+
+        # 2. Expired soft-undo buffer does not resurrect deleted character.
+        assert window.delete_character_or_clear_canvas() is True
+        assert window.output_text == "A3K"
+        window._expire_undo_clear_buffer()
+        assert window.can_restore_cleared_text is False
+        assert window.undo_last_stroke() is False
+        assert window.output_text == "A3K"
+
+        # 3. Starting INKING expires armed text-undo and keeps stroke-undo priority.
+        window.append_character("8")
+        assert window.delete_character_or_clear_canvas() is True
+        assert window.output_text == "A3K"
+        assert window.can_restore_cleared_text is True
+
+        # Bring fingertip inside ROI (HOVER) before pressing Space so M3 arms eligibility.
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.45, 0.45),
+                frame_point=(0.45, 0.45),
+                roi_point=(0.45, 0.45),
+                landmarks=None,
+                timestamp=0.9,
+            )
+        )
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.45, 0.45),
+                frame_point=(0.45, 0.45),
+                roi_point=(0.45, 0.45),
+                landmarks=None,
+                timestamp=1.0,
+            )
+        )
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.60, 0.60),
+                landmarks=None,
+                timestamp=1.1,
+            )
+        )
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        snap = window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.60, 0.60),
+                frame_point=(0.60, 0.60),
+                roi_point=(0.60, 0.60),
+                landmarks=None,
+                timestamp=1.15,
+            )
+        )
+        assert snap is not None and len(snap.completed_strokes) == 1
+        assert window.can_restore_cleared_text is False
+        assert window.undo_last_stroke() is True
+        assert window.output_text == "A3K"
+        assert window.undo_last_stroke() is False
+
+        # 4. Deleting outside Demo Mode never arms Demo soft-undo recovery.
+        window.collector_mode_button.click()
+        qt_app.processEvents()
+        assert window.delete_character_or_clear_canvas() is True
+        assert window.output_text == "A3"
+        assert window.can_restore_cleared_text is False
+        assert window.undo_last_stroke() is False
+    finally:
+        window.close()
+        qt_app.processEvents()

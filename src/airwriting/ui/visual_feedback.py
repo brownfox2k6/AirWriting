@@ -222,17 +222,71 @@ def _draw_progress_arc(
     )
 
 
+def compute_cursor_badge_rect(
+    cx: int,
+    cy: int,
+    badge_w: int,
+    badge_h: int,
+    *,
+    bounds: QRect | None = None,
+    offset_x: int = 22,
+    prefer_left: bool = False,
+    avoid_rect: QRect | None = None,
+) -> QRect:
+    """Place cursor status badge inside ``bounds``, flipping sides to prevent clipping/overlap."""
+    right_x = cx + offset_x
+    left_x = cx - offset_x - badge_w
+    top_y = cy - badge_h // 2
+    candidates = (left_x, right_x) if prefer_left else (right_x, left_x)
+
+    if bounds is None:
+        chosen_x = candidates[0]
+        if (
+            avoid_rect is not None
+            and QRect(chosen_x, top_y, badge_w, badge_h).intersects(avoid_rect)
+            and not QRect(candidates[1], top_y, badge_w, badge_h).intersects(avoid_rect)
+        ):
+            chosen_x = candidates[1]
+        return QRect(chosen_x, top_y, badge_w, badge_h)
+
+    margin_x = 4 if bounds.width() >= badge_w + 8 else 0
+    margin_y = 4 if bounds.height() >= badge_h + 8 else 0
+    min_x = bounds.left() + margin_x
+    max_x = max(min_x, bounds.left() + bounds.width() - badge_w - margin_x)
+    min_y = bounds.top() + margin_y
+    max_y = max(min_y, bounds.top() + bounds.height() - badge_h - margin_y)
+    chosen_y = max(min_y, min(top_y, max_y))
+
+    fits = [cand_x for cand_x in candidates if min_x <= cand_x <= max_x]
+    if avoid_rect is not None:
+        non_overlapping = [
+            cand_x
+            for cand_x in fits
+            if not QRect(cand_x, chosen_y, badge_w, badge_h).intersects(avoid_rect)
+        ]
+        if non_overlapping:
+            return QRect(non_overlapping[0], chosen_y, badge_w, badge_h)
+    if fits:
+        return QRect(fits[0], chosen_y, badge_w, badge_h)
+
+    clamped_x = max(min_x, min(candidates[0], max_x))
+    return QRect(clamped_x, chosen_y, badge_w, badge_h)
+
+
 def draw_dual_coded_cursor(
     painter: QPainter,
     center: QPointF,
     state: InteractionState,
     *,
     progress: float = 0.0,
-) -> None:
+    bounds: QRect | None = None,
+    prefer_left: bool = False,
+    avoid_rect: QRect | None = None,
+) -> QRect | None:
     """Render a dual-coded cursor (color + shape/line style + progress arc + text badge)."""
     style = get_state_style(state)
     if style.shape is CursorShape.HIDDEN:
-        return
+        return None
 
     cx, cy = round(center.x()), round(center.y())
     accent = style.color
@@ -322,9 +376,20 @@ def draw_dual_coded_cursor(
     painter.setFont(badge_font)
     text_width = painter.fontMetrics().horizontalAdvance(style.label)
     badge_w = max(56, text_width + 14)
-    tag_rect = QRect(cx + 22, cy - 10, badge_w, 20)
+    tag_rect = compute_cursor_badge_rect(
+        cx,
+        cy,
+        badge_w,
+        20,
+        bounds=bounds,
+        offset_x=22,
+        prefer_left=prefer_left,
+        avoid_rect=avoid_rect,
+    )
     painter.fillRect(tag_rect, QColor(*_BADGE_BG_RGBA))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.setPen(QPen(accent, 1.0))
     painter.drawRect(tag_rect)
     painter.setPen(accent)
     painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, style.label)
+    return tag_rect

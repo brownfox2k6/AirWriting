@@ -8,7 +8,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, Literal, cast
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
@@ -39,6 +39,9 @@ _REQUIRED_RECORD_KEYS: Final[frozenset[str]] = frozenset(
 LAB_DWELL_X_MIN: Final[float] = 0.78
 LAB_DWELL_X_MAX: Final[float] = 0.98
 LAB_DWELL_ZONE_X_MIN: Final[float] = 0.76
+LAB_DWELL_LEFT_X_MIN: Final[float] = 0.02
+LAB_DWELL_LEFT_X_MAX: Final[float] = 0.22
+LAB_DWELL_LEFT_ZONE_X_MAX: Final[float] = 0.24
 LAB_AUTOCOMPLETE_SLOTS: Final[tuple[tuple[str, float, float], ...]] = (
     ("lab_sug_0", 0.18, 0.36),
     ("lab_sug_1", 0.40, 0.58),
@@ -204,13 +207,17 @@ class LabLookupDwellController:
         *,
         dwell_duration_s: float = 0.5,
         cooldown_s: float = 0.25,
+        dock_side: Literal["right", "left"] = "right",
     ) -> None:
         if not _is_finite_number(dwell_duration_s) or dwell_duration_s <= 0.0:
             raise ValueError(f"dwell_duration_s must be positive, got {dwell_duration_s}")
         if not _is_finite_number(cooldown_s) or cooldown_s < 0.0:
             raise ValueError(f"cooldown_s must be non-negative, got {cooldown_s}")
+        if dock_side not in ("right", "left"):
+            raise ValueError(f"dock_side must be 'right' or 'left', got {dock_side!r}")
         self._dwell_duration_s: float = float(dwell_duration_s)
         self._cooldown_s: float = float(cooldown_s)
+        self._dock_side: Literal["right", "left"] = dock_side
         self._suggestions: tuple[LabSampleRecord, ...] = ()
         self._has_new_lookup_button: bool = False
         self._controller: DwellButtonController | None = None
@@ -221,6 +228,35 @@ class LabLookupDwellController:
         self._last_trigger_region: DwellButtonRegion | None = None
         self._post_trigger_suppress_region: DwellButtonRegion | None = None
         self._await_exit_before_arm: bool = False
+
+    @property
+    def dock_side(self) -> Literal["right", "left"]:
+        """Active ROI dock edge (``'right'`` for right-handed, ``'left'`` for left-handed)."""
+        return self._dock_side
+
+    def _horizontal_bounds(self) -> tuple[float, float, float, float]:
+        if self._dock_side == "left":
+            return (
+                LAB_DWELL_LEFT_X_MIN,
+                LAB_DWELL_LEFT_X_MAX,
+                0.0,
+                LAB_DWELL_LEFT_ZONE_X_MAX,
+            )
+        return (LAB_DWELL_X_MIN, LAB_DWELL_X_MAX, LAB_DWELL_ZONE_X_MIN, 1.0)
+
+    def set_dock_side(self, dock_side: Literal["right", "left"]) -> LabLookupDwellState:
+        """Switch the dock edge between ``'right'`` and ``'left'``, rebuilding active cards."""
+        if dock_side not in ("right", "left"):
+            raise ValueError(f"dock_side must be 'right' or 'left', got {dock_side!r}")
+        if dock_side == self._dock_side:
+            return self.current_idle_state()
+        self._dock_side = dock_side
+        if self._suggestions:
+            return self.set_suggestions(self._suggestions)
+        if self._has_new_lookup_button:
+            return self.set_new_lookup_only()
+        self._post_trigger_suppress_region = None
+        return self.current_idle_state()
 
     @property
     def is_active(self) -> bool:
@@ -245,11 +281,12 @@ class LabLookupDwellController:
         return self._dwell_duration_s
 
     def set_suggestions(self, suggestions: Sequence[LabSampleRecord]) -> LabLookupDwellState:
-        """Activate up to 3 touchless Autocomplete Dwell cards on the right edge of Active ROI."""
+        """Activate up to 3 touchless Autocomplete Dwell cards along the active dock edge."""
         trimmed = tuple(suggestions)[: len(LAB_AUTOCOMPLETE_SLOTS)]
         if not trimmed:
             return self.clear()
 
+        x_min, x_max, _, _ = self._horizontal_bounds()
         regions: list[DwellButtonRegion] = []
         id_to_code: dict[str, str] = {}
         for idx, record in enumerate(trimmed):
@@ -258,9 +295,9 @@ class LabLookupDwellController:
                 DwellButtonRegion(
                     button_id=slot_id,
                     label=f"{record.code}\n{_truncate_label(record.name)}",
-                    x_min=LAB_DWELL_X_MIN,
+                    x_min=x_min,
                     y_min=y_min,
-                    x_max=LAB_DWELL_X_MAX,
+                    x_max=x_max,
                     y_max=y_max,
                 )
             )
@@ -286,12 +323,13 @@ class LabLookupDwellController:
 
     def set_new_lookup_only(self) -> LabLookupDwellState:
         """Activate the single touchless 'Tra mã mới' Dwell button after a 4-char lookup."""
+        x_min, x_max, _, _ = self._horizontal_bounds()
         region = DwellButtonRegion(
             button_id=LAB_NEW_LOOKUP_BUTTON_ID,
             label="Tra mã mới",
-            x_min=LAB_DWELL_X_MIN,
+            x_min=x_min,
             y_min=LAB_NEW_LOOKUP_Y_MIN,
-            x_max=LAB_DWELL_X_MAX,
+            x_max=x_max,
             y_max=LAB_NEW_LOOKUP_Y_MAX,
         )
         self._suggestions = ()
@@ -368,7 +406,8 @@ class LabLookupDwellController:
             return False
         if self._controller.hit_test(point) is not None:
             return True
-        return LAB_DWELL_ZONE_X_MIN <= x <= 1.0 and self._zone_y_min <= y <= self._zone_y_max
+        _, _, zone_x_min, zone_x_max = self._horizontal_bounds()
+        return zone_x_min <= x <= zone_x_max and self._zone_y_min <= y <= self._zone_y_max
 
     def update(
         self,
