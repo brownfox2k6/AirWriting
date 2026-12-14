@@ -23,6 +23,7 @@ from airwriting.core.tracking import (
 )
 from airwriting.interaction.hand_pose import HandPose
 from airwriting.interaction.m2_gesture import M2GestureMechanism
+from airwriting.interaction.m3_spacebar import M3SpacebarMechanism
 from airwriting.interaction.state_machine import InteractionState
 from airwriting.ui.camera_view import CameraViewWidget
 from airwriting.ui.earcons import EarconEvent, EarconPlayer
@@ -138,7 +139,11 @@ def test_main_window_toggles_handedness_immediately_and_emits_signal(
     qt_app: QCoreApplication,
 ) -> None:
     config = load_config()
-    window = MainWindow(config, auto_start=False)
+    window = MainWindow(
+        config,
+        interaction_mechanism=M3SpacebarMechanism(config),
+        auto_start=False,
+    )
     changes: list[Handedness] = []
     window.handedness_changed.connect(changes.append)
 
@@ -182,11 +187,11 @@ def test_experiment_runner_widget_starts_p00_and_displays_scheduled_target(
 
     assert session.view.state is RunnerState.PRE_BLOCK
     assert session.view.participant_id == "P00"
-    assert widget.mechanism_label.text() == session.schedule.mechanism_order[0]
+    assert widget.mechanism_label.text().startswith(session.schedule.mechanism_order[0])
     widget.begin_block_button.click()
     assert session.view.state is RunnerState.WARM_UP
     assert widget.target_label.text() == session.view.target_char
-    assert widget.attempt_label.text() == "Attempt 1/3"
+    assert widget.attempt_label.text() == "Lần thử 1/3"
     visible_text = " ".join(label.text() for label in widget.findChildren(QLabel))
     assert "autocomplete" not in visible_text.lower()
     assert "top-3" not in visible_text.lower()
@@ -221,10 +226,13 @@ def test_main_window_experiment_runner_uses_p00_schedule_and_locks_mechanisms(
     window.experiment_runner_widget.start_button.click()
 
     assert session.view.state is RunnerState.PRE_BLOCK
-    assert session.view.participant_id == "P00"
+    assert session.view.participant_id == "P01"
     assert window.active_mechanism_id.value == session.view.mechanism
     window.experiment_runner_widget.begin_block_button.click()
     assert session.view.state is RunnerState.WARM_UP
+    assert window.is_facilitator_drawer_open is False
+    assert window.camera_view.experiment_hud is not None
+    assert window.camera_view.experiment_hud.target_char == session.view.target_char
     assert all(not button.isEnabled() for button in window._mechanism_buttons.values())
     initial_target = session.view.target_char
 
@@ -457,7 +465,12 @@ def _new_headless_m3_window(
     *,
     config: AppConfig | None = None,
 ) -> MainWindow:
-    window = MainWindow(load_config() if config is None else config, auto_start=False)
+    resolved_config = load_config() if config is None else config
+    window = MainWindow(
+        resolved_config,
+        interaction_mechanism=M3SpacebarMechanism(resolved_config),
+        auto_start=False,
+    )
     window.show()
     window.setFocus()
     qt_app.processEvents()
@@ -481,7 +494,12 @@ def _close_headless_window(qt_app: QCoreApplication, window: MainWindow) -> None
 def test_main_window_routes_space_and_enter_to_m3_and_renders_committed_sample(
     qt_app: QCoreApplication,
 ) -> None:
-    window = MainWindow(load_config(), auto_start=False)
+    config = load_config()
+    window = MainWindow(
+        config,
+        interaction_mechanism=M3SpacebarMechanism(config),
+        auto_start=False,
+    )
     window.show()
     window.setFocus()
     qt_app.processEvents()
@@ -543,8 +561,12 @@ def test_main_window_audio_toggle_suppresses_and_resumes_earcons_immediately(
             self.events.append(event)
 
     backend = RecordingAudioBackend()
+    config = load_config()
     window = MainWindow(
-        load_config(), auto_start=False, earcon_player=EarconPlayer(backend=backend)
+        config,
+        interaction_mechanism=M3SpacebarMechanism(config),
+        auto_start=False,
+        earcon_player=EarconPlayer(backend=backend),
     )
     window.show()
     window.setFocus()
@@ -582,7 +604,13 @@ def test_main_window_ignores_auto_repeat_space_release_and_resets_m3_on_stop(
     qt_app: QCoreApplication,
 ) -> None:
     source = RepeatingFrameSource(open_ok=True)
-    window = MainWindow(load_config(), frame_source_factory=lambda: source, auto_start=False)
+    config = load_config()
+    window = MainWindow(
+        config,
+        frame_source_factory=lambda: source,
+        interaction_mechanism=M3SpacebarMechanism(config),
+        auto_start=False,
+    )
     window.show()
     window.setFocus()
     qt_app.processEvents()
@@ -637,7 +665,12 @@ def test_main_window_ignores_auto_repeat_space_release_and_resets_m3_on_stop(
 def test_main_window_handles_space_when_a_child_control_has_focus(
     qt_app: QCoreApplication,
 ) -> None:
-    window = MainWindow(load_config(), auto_start=False)
+    config = load_config()
+    window = MainWindow(
+        config,
+        interaction_mechanism=M3SpacebarMechanism(config),
+        auto_start=False,
+    )
     window.show()
     window.right_hand_button.setFocus()
     qt_app.processEvents()
@@ -1115,12 +1148,14 @@ def test_camera_view_renders_dwell_buttons_progress_and_feedback_banner(
     widget.set_feedback_banner("Đã sao chép!")
     widget.grab()
 
+    video_rect = widget.video_rect()
     roi_rect = widget.active_roi_rect()
     undo_rect = widget.dwell_button_widget_rect(DwellButtonId.UNDO)
+    assert video_rect is not None
     assert roi_rect is not None
     assert undo_rect is not None
     assert roi_rect.x <= undo_rect.x < undo_rect.right <= roi_rect.right
-    assert roi_rect.y <= undo_rect.y < undo_rect.bottom <= roi_rect.bottom
+    assert video_rect.y <= undo_rect.y < undo_rect.bottom <= roi_rect.y
     assert widget.feedback_banner == "Đã sao chép!"
     qt_app.processEvents()
 
@@ -1131,7 +1166,11 @@ def test_main_window_output_text_buffer_append_backspace_clear_and_clipboard_cop
     from PyQt6.QtWidgets import QApplication
 
     config = load_config()
-    window = MainWindow(config, auto_start=False)
+    window = MainWindow(
+        config,
+        interaction_mechanism=M3SpacebarMechanism(config),
+        auto_start=False,
+    )
     observed_texts: list[str] = []
     window.text_changed.connect(observed_texts.append)
 
@@ -1139,11 +1178,11 @@ def test_main_window_output_text_buffer_append_backspace_clear_and_clipboard_cop
     window.append_character("9")
     window.append_character("X")
     assert window.output_text == "A9X"
-    assert [lbl.text() for lbl in window.lab_lookup_panel.code_slot_labels] == ["A", "9", "X", "_"]
+    assert window.lab_lookup_panel.query_display_label.text() == "A9X"
 
     assert window.backspace_character() is True
     assert window.output_text == "A9"
-    assert [lbl.text() for lbl in window.lab_lookup_panel.code_slot_labels] == ["A", "9", "_", "_"]
+    assert window.lab_lookup_panel.query_display_label.text() == "A9"
 
     copied = window.copy_text_to_clipboard()
     clipboard = QApplication.clipboard()
@@ -1155,7 +1194,7 @@ def test_main_window_output_text_buffer_append_backspace_clear_and_clipboard_cop
 
     window.clear_output_text()
     assert window.output_text == ""
-    assert [lbl.text() for lbl in window.lab_lookup_panel.code_slot_labels] == ["_", "_", "_", "_"]
+    assert window.lab_lookup_panel.query_display_label.text() == "Viết trong khung..."
     assert observed_texts == ["A", "A9", "A9X", "A9", ""]
 
     # Copying an empty buffer reports empty feedback without overwriting clipboard
@@ -1231,7 +1270,7 @@ def test_main_window_touchless_dwell_buttons_undo_backspace_clear_all_and_suppre
     )
     actions: list[str] = []
     window.dwell_action_triggered.connect(actions.append)
-    window.append_character("A3K8")
+    window.append_character("ETH96")
 
     # Draw 2 strokes in the lower writing region (y >= 0.40)
     window.process_tracking_result(_track(0.20, 0.40, 0.00))
@@ -1260,21 +1299,21 @@ def test_main_window_touchless_dwell_buttons_undo_backspace_clear_all_and_suppre
     assert len(snap.completed_strokes) == 1
     assert snap.active_stroke == ()
 
-    # Dwell on context-smart Backspace while stroke #1 is on canvas -> clears stroke, keeps "A3K8"
+    # Dwell on context-smart Backspace while stroke #1 is on canvas -> clears stroke, keeps "ETH96"
     bx, by = _btn_center(1)
     window.process_tracking_result(_track(bx, by, 2.00))
     snap = window.process_tracking_result(_track(bx, by, 2.50))
     assert snap is not None
     assert snap.completed_strokes == ()
     assert snap.active_stroke == ()
-    assert window.output_text == "A3K8"
+    assert window.output_text == "ETH96"
 
-    # Exit top strip, then dwell on Backspace again when canvas is empty -> deletes '8' ("A3K")
+    # Exit top strip, then dwell on Backspace again when canvas is empty -> deletes '6' ("ETH9")
     window.process_tracking_result(_track(0.50, 0.50, 2.70))
     window.process_tracking_result(_track(bx, by, 2.80))
     window.process_tracking_result(_track(bx, by, 3.30))
-    assert window.output_text == "A3K"
-    assert [lbl.text() for lbl in window.lab_lookup_panel.code_slot_labels] == ["A", "3", "K", "_"]
+    assert window.output_text == "ETH9"
+    assert window.lab_lookup_panel.query_display_label.text() == "ETH9"
 
     # Draw a new stroke, then dwell on Clear All ('Xóa mã') -> wipes both strokes AND text
     window.process_tracking_result(_track(0.20, 0.50, 3.50))
@@ -1335,9 +1374,20 @@ def test_main_window_hot_switches_m1_m2_m3_updates_guide_and_resets_canvas(
     window.show()
     qt_app.processEvents()
 
-    # Default mechanism stays M3 for baseline compatibility
+    # Default mechanism starts on touchless M2 Gesture for gloved lab users
+    assert window.active_mechanism_id is DemoMechanismId.M2
+    assert isinstance(window.interaction_mechanism, M2GestureMechanism)
+    assert "5 ngón" in window.instruction_body_label.text()
+    assert window.camera_view._show_hand_pose_badge is True
+
+    # Switch to M3 via button click -> hides M2 pose badge & accepts Spacebar/Enter
+    seen_mechanisms: list[DemoMechanismId] = []
+    window.mechanism_changed.connect(seen_mechanisms.append)
+
+    window.m3_button.click()
     assert window.active_mechanism_id is DemoMechanismId.M3
     assert isinstance(window.interaction_mechanism, M3SpacebarMechanism)
+    assert window.camera_view._show_hand_pose_badge is False
     assert "Space" in window.instruction_body_label.text()
 
     # Seed an active ROI hover frame first so Space press is eligible, then record a stroke
@@ -1351,12 +1401,10 @@ def test_main_window_hot_switches_m1_m2_m3_updates_guide_and_resets_canvas(
     assert len(window.interaction_snapshot.completed_strokes) == 1
 
     # Switch to M1 via button click -> clears strokes, swaps mechanism & updates guide
-    seen_mechanisms: list[DemoMechanismId] = []
-    window.mechanism_changed.connect(seen_mechanisms.append)
-
     window.m1_button.click()
     assert window.active_mechanism_id is DemoMechanismId.M1
     assert isinstance(window.interaction_mechanism, M1DwellMechanism)
+    assert window.camera_view._show_hand_pose_badge is False
     assert window.interaction_snapshot is None
     assert window.camera_view.interaction_snapshot is None
     assert "0.45s" in window.instruction_body_label.text()
@@ -1376,15 +1424,11 @@ def test_main_window_hot_switches_m1_m2_m3_updates_guide_and_resets_canvas(
     window.m2_button.click()
     assert window.active_mechanism_id is DemoMechanismId.M2
     assert isinstance(window.interaction_mechanism, M2GestureMechanism)
+    assert window.camera_view._show_hand_pose_badge is True
     assert abs(window.interaction_mechanism.aspect_ratio - (16.0 / 9.0)) < 1e-9
     assert window.interaction_snapshot is None
     assert "5 ngón" in window.instruction_body_label.text()
-
-    # Switch back to M3
-    window.m3_button.click()
-    assert window.active_mechanism_id is DemoMechanismId.M3
-    assert isinstance(window.interaction_mechanism, M3SpacebarMechanism)
-    assert seen_mechanisms == [DemoMechanismId.M1, DemoMechanismId.M2, DemoMechanismId.M3]
+    assert seen_mechanisms == [DemoMechanismId.M3, DemoMechanismId.M1, DemoMechanismId.M2]
 
     window.close()
     qt_app.processEvents()
@@ -1588,7 +1632,12 @@ def test_main_window_data_collector_mode_switch_commit_routing_and_shortcuts(
     from airwriting.ui.main_window import AppMode
 
     config = load_config()
-    window = MainWindow(config, collection_output_dir=tmp_path, auto_start=False)
+    window = MainWindow(
+        config,
+        interaction_mechanism=M3SpacebarMechanism(config),
+        collection_output_dir=tmp_path,
+        auto_start=False,
+    )
     modes: list[AppMode] = []
     window.app_mode_changed.connect(modes.append)
 
@@ -1714,7 +1763,12 @@ def test_main_window_live_recognition_top3_replacement_dwell_and_model_swap(
     assert isinstance(fake, Recognizer)
 
     config = load_config()
-    window = MainWindow(config, recognizer=fake, auto_start=False)
+    window = MainWindow(
+        config,
+        interaction_mechanism=M3SpacebarMechanism(config),
+        recognizer=fake,
+        auto_start=False,
+    )
     emitted_preds: list[list[Prediction]] = []
     window.predictions_ready.connect(emitted_preds.append)
 
@@ -1809,27 +1863,33 @@ def test_main_window_xai_panel_updates_on_commit_and_top3_selection(
             return [Prediction("0", 58.0), Prediction("O", 29.0), Prediction("Q", 13.0)][:k]
 
     config = load_config()
-    window = MainWindow(config, recognizer=FakeRecognizer(), auto_start=False)
-    # Show at default window size (1120x740) to verify zero vertical overlap in sidebar
+    window = MainWindow(
+        config,
+        interaction_mechanism=M3SpacebarMechanism(config),
+        recognizer=FakeRecognizer(),
+        auto_start=False,
+    )
+    # Show at default window size (1200x760) to verify progressive disclosure & zero overlap
     window.show()
     qt_app.processEvents()
 
     try:
         central = window.centralWidget()
         assert central is not None
-        # XAI panel lives in the Demo Mode sidebar and never obscures CameraViewWidget
+        # XAI panel starts collapsed in Demo Mode sidebar and never obscures CameraViewWidget
         assert not window.xai_panel.isHidden()
+        assert window.xai_panel.is_expanded is False
         cam_rect = window.camera_view.geometry()
         xai_origin = window.xai_panel.mapTo(central, window.xai_panel.rect().topLeft())
         assert xai_origin.x() >= cam_rect.right()
-        # Canvas never compresses over its own legend chips inside XAIExplainPanel
-        assert window.xai_panel.canvas.height() == 184
+        # Compact square canvas (160x160) never compresses over its own legend chips
+        assert window.xai_panel.canvas.height() == 160
         assert window.xai_panel.height() >= window.xai_panel.minimumSizeHint().height()
 
         assert window.xai_panel.user_sample is None
         assert window.xai_panel.reference_label is None
 
-        # Commit a character -> XAI shows user sample overlaid on Top-1 ("0") canonical template
+        # Commit a low-confidence character (58%) -> auto-expands XAI panel
         window.process_tracking_result(_tracking_result(0.0, (0.25, 0.30)))
         QTest.keyPress(window, Qt.Key.Key_Space)
         window.process_tracking_result(_tracking_result(0.05, (0.25, 0.30)))
@@ -1839,6 +1899,7 @@ def test_main_window_xai_panel_updates_on_commit_and_top3_selection(
         QTest.keyPress(window, Qt.Key.Key_Return)
         window.process_tracking_result(_tracking_result(0.45, (0.75, 0.65)))
 
+        assert window.xai_panel.is_expanded is True
         committed_user_sample = window.xai_panel.user_sample
         assert committed_user_sample is not None
         assert window.xai_panel.reference_label == "0"
@@ -1897,46 +1958,46 @@ def test_lab_lookup_panel_prefix_autocomplete_match_and_not_found(
         assert panel.result_card.isVisible() is False
         assert panel.not_found_label.isVisible() is False
 
-        # 1-char prefix 'A' -> up to 3 suggestions shown, clicking emits exact 4-char code
+        # 1-char prefix 'A' -> up to 3 suggestions shown, clicking emits selected catalog code
         panel.set_query("A")
         assert 1 <= len(panel.suggestions) <= 3
         assert panel.suggestion_buttons[0].isVisible() is True
-        assert "A3K8" in panel.suggestion_buttons[0].text()
+        assert "ACE99" in panel.suggestion_buttons[0].text()
         panel.set_dwell_progress("lab_sug_0", 0.5)
         assert "50%" in panel.suggestion_buttons[0].text()
         panel.set_dwell_progress(None, 0.0)
         assert "50%" not in panel.suggestion_buttons[0].text()
         panel.suggestion_buttons[0].click()
-        assert selected_codes == ["A3K8"]
+        assert selected_codes == ["ACE99"]
 
-        # 2-char prefix 'A3' -> narrows suggestions
-        panel.set_query("A3")
-        assert all(rec.code.startswith("A3") for rec in panel.suggestions)
-        assert len(panel.suggestions) == 2
+        # 2-char prefix 'AC' -> narrows suggestions
+        panel.set_query("AC")
+        assert all(rec.code.startswith("AC") for rec in panel.suggestions)
+        assert [rec.code for rec in panel.suggestions] == ["ACE99", "ACN99"]
         assert panel.suggestion_buttons[2].isVisible() is False
 
-        # 4-char valid code -> opens Result Card with name, category, location, safety_note
-        matched = panel.set_query("A3K8")
+        # Valid code -> opens Result Card with name, category, location, safety_note
+        matched = panel.set_query("ACE99")
         assert matched is not None
         assert panel.matched_record == matched
         assert panel.is_not_found is False
         assert panel.result_card.isVisible() is True
         assert panel.not_found_label.isVisible() is False
-        assert "A3K8" in panel.result_code_label.text()
+        assert "ACE99" in panel.result_code_label.text()
         assert matched.name in panel.result_name_label.text()
         assert matched.category in panel.result_category_label.text()
         assert matched.location in panel.result_location_label.text()
         assert matched.safety_note in panel.result_safety_label.text()
         assert panel.new_lookup_button.isVisible() is True
 
-        # Unknown 4-char code -> clear 'Không tìm thấy mã trong danh mục' + 'Tra mã mới' button
+        # Unknown code -> calm Vietnamese notice + 'Tra mã mới' button
         missing = panel.set_query("ZZZZ")
         assert missing is None
         assert panel.matched_record is None
         assert panel.is_not_found is True
         assert panel.result_card.isVisible() is False
         assert panel.not_found_label.isVisible() is True
-        assert "Không tìm thấy mã trong danh mục" in panel.not_found_label.text()
+        assert "Không có trong danh mục" in panel.not_found_label.text()
         assert panel.new_lookup_button.isVisible() is True
 
         panel.new_lookup_button.click()
@@ -1951,7 +2012,7 @@ def test_main_window_lab_lookup_autocomplete_dwell_result_and_mode_isolation(
 ) -> None:
     from airwriting.core.trajectory import CharacterSample
     from airwriting.recognition.base import Prediction
-    from airwriting.ui.lab_lookup import LabCatalog
+    from airwriting.ui.lab_lookup import LAB_NEW_LOOKUP_BUTTON_ID, LabCatalog
 
     class SequenceRecognizer:
         def __init__(self, responses: list[list[Prediction]]) -> None:
@@ -1967,11 +2028,11 @@ def test_main_window_lab_lookup_autocomplete_dwell_result_and_mode_isolation(
     recognizer = SequenceRecognizer(
         [
             [Prediction("A", 95.0), Prediction("4", 3.0), Prediction("H", 2.0)],
-            [Prediction("3", 94.0), Prediction("8", 4.0), Prediction("B", 2.0)],
-            [Prediction("A", 95.0), Prediction("4", 3.0), Prediction("H", 2.0)],
-            [Prediction("3", 94.0), Prediction("8", 4.0), Prediction("B", 2.0)],
-            [Prediction("K", 92.0), Prediction("X", 5.0), Prediction("H", 3.0)],
-            [Prediction("9", 55.0), Prediction("8", 35.0), Prediction("0", 10.0)],
+            [Prediction("C", 94.0), Prediction("G", 4.0), Prediction("O", 2.0)],
+            [Prediction("H", 95.0), Prediction("M", 3.0), Prediction("N", 2.0)],
+            [Prediction("2", 94.0), Prediction("Z", 4.0), Prediction("7", 2.0)],
+            [Prediction("O", 92.0), Prediction("0", 5.0), Prediction("Q", 3.0)],
+            [Prediction("9", 55.0), Prediction("2", 35.0), Prediction("Z", 10.0)],
         ]
     )
 
@@ -1980,6 +2041,7 @@ def test_main_window_lab_lookup_autocomplete_dwell_result_and_mode_isolation(
     window = MainWindow(
         config,
         frame_source_factory=lambda: RepeatingFrameSource(open_ok=True),
+        interaction_mechanism=M3SpacebarMechanism(config),
         recognizer=recognizer,
         lab_catalog=catalog,
         auto_start=False,
@@ -2007,19 +2069,18 @@ def test_main_window_lab_lookup_autocomplete_dwell_result_and_mode_isolation(
         )
         assert panel_origin.x() >= cam_rect.right()
 
-        # 1. Commit 'A' then '3' -> Autocomplete filters to prefix 'A3'
+        # 1. Commit 'A' then 'C' -> Autocomplete filters to prefix 'AC'
         _commit_one_stroke(0.0)
         assert window.output_text == "A"
         assert len(window.lab_lookup_panel.suggestions) == 3
         assert window.lab_dwell_controller.is_active is True
 
         _commit_one_stroke(1.0)
-        assert window.output_text == "A3"
-        assert [rec.code for rec in window.lab_lookup_panel.suggestions] == ["A3K8", "A3M4"]
+        assert window.output_text == "AC"
+        assert [rec.code for rec in window.lab_lookup_panel.suggestions] == ["ACE99", "ACN99"]
 
-        # 2. Touchless Dwell (~0.5s) on suggestion #0 ('A3K8') while Space held and even if a
-        #    partial stroke exists: clears unfinished stroke, suppresses ink on trigger AND
-        #    follow-up frame while finger still rests in old slot 0, auto-fills 'A3K8' & opens card.
+        # 2. Touchless Dwell (~0.5s) on suggestion #0 ('ACE99') while Space held and even if a
+        #    partial stroke exists: clears stroke, suppresses ink on trigger & follow-up frame.
         found_records: list[object] = []
         window.lab_sample_found.connect(found_records.append)
 
@@ -2046,9 +2107,9 @@ def test_main_window_lab_lookup_autocomplete_dwell_result_and_mode_isolation(
 
         assert snap is not None and snap.active_stroke == () and snap.completed_strokes == ()
         assert follow_up is not None and follow_up.active_stroke == ()
-        assert window.output_text == "A3K8"
+        assert window.output_text == "ACE99"
         assert window.lab_lookup_panel.matched_record is not None
-        assert window.lab_lookup_panel.matched_record.code == "A3K8"
+        assert window.lab_lookup_panel.matched_record.code == "ACE99"
         assert "Tủ chống cháy F1" in window.lab_lookup_panel.result_location_label.text()
         assert window.lab_dwell_controller.has_new_lookup_button is True
         assert len(found_records) == 1
@@ -2063,7 +2124,9 @@ def test_main_window_lab_lookup_autocomplete_dwell_result_and_mode_isolation(
         # 3. Touchless Dwell (~0.5s) on 'Tra mã mới' resets code & suppresses follow-up stray ink
         nl_state = window.camera_view.lab_dwell_state
         assert nl_state is not None and nl_state.button_state is not None
-        nl_region = nl_state.button_state.regions[0]
+        nl_region = next(
+            r for r in nl_state.button_state.regions if r.button_id == LAB_NEW_LOOKUP_BUTTON_ID
+        )
         nx, ny = (
             (nl_region.x_min + nl_region.x_max) / 2.0,
             (nl_region.y_min + nl_region.y_max) / 2.0,
@@ -2082,20 +2145,20 @@ def test_main_window_lab_lookup_autocomplete_dwell_result_and_mode_isolation(
         window.process_tracking_result(_tracking_result(3.60, (0.30, 0.40)))
         assert window.lab_dwell_controller.needs_update is False
 
-        # 4. Type 4 chars 'A3K9' (not found) -> fix 4th char via Top-2 ('8') -> matches 'A3K8'
+        # 4. Type 4 chars 'H2O9' (not found) -> fix 4th char via Top-2 ('2') -> matches 'H2O2'
         _commit_one_stroke(4.0)
         _commit_one_stroke(5.0)
         _commit_one_stroke(6.0)
         _commit_one_stroke(7.0)
-        assert window.output_text == "A3K9"
+        assert window.output_text == "H2O9"
         assert window.lab_lookup_panel.is_not_found is True
-        assert "Không tìm thấy mã trong danh mục" in window.lab_lookup_panel.not_found_label.text()
+        assert "Không có trong danh mục" in window.lab_lookup_panel.not_found_label.text()
 
         assert window.select_prediction_rank(1) is True
-        assert window.output_text == "A3K8"
+        assert window.output_text == "H2O2"
         assert window.lab_lookup_panel.is_not_found is False
         assert window.lab_lookup_panel.matched_record is not None
-        assert window.lab_lookup_panel.matched_record.code == "A3K8"
+        assert window.lab_lookup_panel.matched_record.code == "H2O2"
         assert len(found_records) == 2
 
         # 5. Direct overlay rendering & mouse clicks on CameraViewWidget work cleanly
@@ -2106,17 +2169,17 @@ def test_main_window_lab_lookup_autocomplete_dwell_result_and_mode_isolation(
 
         nl_overlay = window.camera_view.lab_dwell_state
         assert nl_overlay is not None and nl_overlay.button_state is not None
-        nl_pos = window.camera_view.roi_point_to_widget_pos(nx, ny)
+        nl_pos = window.camera_view.frame_point_to_widget_pos(nx, ny)
         assert nl_pos is not None
         QTest.mouseClick(window.camera_view, Qt.MouseButton.LeftButton, pos=QPoint(*nl_pos))
         assert window.output_text == ""
 
-        window.append_character("A3")
+        window.append_character("AC")
         window.camera_view.grab()
-        s_pos = window.camera_view.roi_point_to_widget_pos(sx, sy)
+        s_pos = window.camera_view.frame_point_to_widget_pos(sx, sy)
         assert s_pos is not None
         QTest.mouseClick(window.camera_view, Qt.MouseButton.LeftButton, pos=QPoint(*s_pos))
-        assert window.output_text == "A3K8"
+        assert window.output_text == "ACE99"
 
         # 6. Camera restart (start_camera) preserves Lab Dwell sync when output_text is non-empty
         window.start_camera()
@@ -2133,10 +2196,10 @@ def test_main_window_lab_lookup_autocomplete_dwell_result_and_mode_isolation(
         assert window.lab_lookup_panel.isVisible() is False
         assert window.lab_dwell_controller.is_active is False
         assert window.camera_view.lab_dwell_state is None
-        assert window.select_lab_suggestion("C5T2") is None
-        assert window.output_text == "A3K8"
+        assert window.select_lab_suggestion("ETH96") is None
+        assert window.output_text == "ACE99"
         window.start_new_lab_lookup()
-        assert window.output_text == "A3K8"
+        assert window.output_text == "ACE99"
 
         # Returning to Demo Mode restores Lab Dwell without re-emitting lab_sample_found
         found_before_return = len(found_records)
@@ -2164,14 +2227,14 @@ def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawe
     try:
         assert window.is_facilitator_drawer_open is False
 
-        # Exactly 1 visible QPushButton in default Touchless Demo Mode
-        visible_buttons = [btn for btn in window.findChildren(QPushButton) if btn.isVisible()]
-        assert visible_buttons == [window.facilitator_drawer_button]
+        # Only Facilitator Drawer toggle + XAI collapse toggle are visible in Touchless Demo Mode
+        visible_buttons = {btn for btn in window.findChildren(QPushButton) if btn.isVisible()}
+        assert visible_buttons == {window.facilitator_drawer_button, window.xai_panel.toggle_button}
 
-        # Camera viewport occupies >= 70% of window width at default 1120x740
+        # Camera viewport occupies >= 70% of window width at default 1200x760
         assert window.camera_view.width() / max(1, window.width()) >= 0.70
 
-        # Read-only LabLookupPanel & XAIExplainPanel sit cleanly in sidebar with zero buttons
+        # Read-only LabLookupPanel & XAIExplainPanel sit cleanly in sidebar; zero buttons in Lab
         assert window.lab_lookup_panel.touchless_only is True
         assert window.lab_lookup_panel.isVisible() is True
         assert window.xai_panel.isVisible() is True
@@ -2179,15 +2242,17 @@ def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawe
             btn for btn in window.lab_lookup_panel.findChildren(QPushButton) if btn.isVisible()
         ] == []
 
-        # Minimal header displays active mechanism badge & single-line gesture hint
-        assert "M3 Space" in window.mechanism_badge_label.text()
-        assert "MobileNetV3" in window.mechanism_badge_label.text()
-        assert "Space" in window.compact_hint_label.text()
+        # Minimal header shows concise active M2 mechanism & hand badge; FPS sits in drawer
+        assert "M2 Cử chỉ" in window.mechanism_badge_label.text()
+        assert "Tay Phải" in window.mechanism_badge_label.text()
+        assert window._facilitator_drawer.isAncestorOf(window._fps_label)
+        assert window._fps_label.isVisible() is False
 
-        # Facilitator Drawer opens via button click and closes cleanly back to 1 button
+        # Facilitator Drawer opens via button click and closes cleanly back to minimal header
         window.facilitator_drawer_button.click()
         qt_app.processEvents()
         assert window.is_facilitator_drawer_open is True
+        assert window._fps_label.isVisible() is True
         assert window.m1_button.isVisible() is True
         assert window.mobilenet_model_button.isVisible() is True
         assert window.dollar_p_model_button.isVisible() is True
@@ -2196,12 +2261,15 @@ def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawe
         window.dollar_p_model_button.click()
         qt_app.processEvents()
         assert window.config.recognition.active_model == "dollar_p"
-        assert "$P" in window.mechanism_badge_label.text()
 
         window.mobilenet_model_button.click()
         qt_app.processEvents()
         assert window.config.recognition.active_model == "mobilenet_v3"
-        assert "MobileNetV3" in window.mechanism_badge_label.text()
+
+        window.m3_button.click()
+        qt_app.processEvents()
+        assert "M3 Space" in window.mechanism_badge_label.text()
+        assert "Space" in window.compact_hint_label.text()
 
         window.m2_button.click()
         qt_app.processEvents()
@@ -2211,9 +2279,10 @@ def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawe
         window.facilitator_drawer_button.click()
         qt_app.processEvents()
         assert window.is_facilitator_drawer_open is False
-        assert [btn for btn in window.findChildren(QPushButton) if btn.isVisible()] == [
-            window.facilitator_drawer_button
-        ]
+        assert {btn for btn in window.findChildren(QPushButton) if btn.isVisible()} == {
+            window.facilitator_drawer_button,
+            window.xai_panel.toggle_button,
+        }
 
         # Switching to DATA_COLLECTOR expands drawer & hides Demo top dwell buttons;
         # returning to DEMO collapses drawer and restores top dwell buttons cleanly
@@ -2227,11 +2296,10 @@ def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawe
         assert window.camera_view.dwell_button_state is not None
         assert window.active_mechanism_id is DemoMechanismId.M2
 
-        # Facilitator drawer stylesheet must use Qt palette roles so Dark/Light OS themes work
+        # Facilitator drawer uses unified Dark Lab Kiosk theme tokens
         drawer_css = window._facilitator_drawer.styleSheet().lower()
-        assert "palette(" in drawer_css
-        assert "#f1f5f9" not in drawer_css
-        assert "#0f172a" not in drawer_css
+        assert "#1e293b" in drawer_css
+        assert "#334155" in drawer_css
     finally:
         window.close()
         qt_app.processEvents()
@@ -3183,14 +3251,14 @@ def test_main_window_experiment_runner_gui_session_initializer_and_expanded_layo
         assert runner.session_setup_bar.isVisible() is True
         assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
 
-        # Switching back to Demo Mode restores visible camera and compact 276..296 sidebar.
+        # Switching back to Demo Mode restores visible camera and compact 312..320 sidebar.
         window.demo_mode_button.click()
         qt_app.processEvents()
         assert window.app_mode is AppMode.DEMO
         assert window.is_experiment_expanded is False
         assert window.camera_view.isVisible() is True
-        assert window._sidebar.minimumWidth() == 276
-        assert window._sidebar.maximumWidth() == 296
+        assert window._sidebar.minimumWidth() == 312
+        assert window._sidebar.maximumWidth() == 320
     finally:
         window.close()
         qt_app.processEvents()
@@ -3317,6 +3385,7 @@ def test_p1_hud_risk_tiered_dwell_soft_undo_handedness_dock_and_onboarding_dista
     window = MainWindow(
         config,
         frame_source_factory=lambda: RepeatingFrameSource(open_ok=True, width=640, height=480),
+        interaction_mechanism=M3SpacebarMechanism(config),
         recognizer=recognizer,
         auto_start=True,
     )
@@ -3325,10 +3394,11 @@ def test_p1_hud_risk_tiered_dwell_soft_undo_handedness_dock_and_onboarding_dista
     try:
         assert pump_until(qt_app, lambda: window.camera_view.video_rect() is not None)
 
-        # 1. Default Demo Mode still preserves minimalist chrome (1 button & >=70% viewport).
-        assert [btn for btn in window.findChildren(QPushButton) if btn.isVisible()] == [
-            window.facilitator_drawer_button
-        ]
+        # 1. Default Demo Mode keeps minimal chrome (>=70% viewport & no extra buttons).
+        assert {btn for btn in window.findChildren(QPushButton) if btn.isVisible()} == {
+            window.facilitator_drawer_button,
+            window.xai_panel.toggle_button,
+        }
         assert window.camera_view.width() / max(1, window.width()) >= 0.70
 
         # 2. Onboarding guide is visible when OUT_OF_RANGE, showing active mechanism M3.
@@ -3449,12 +3519,12 @@ def test_p1_hud_risk_tiered_dwell_soft_undo_handedness_dock_and_onboarding_dista
             )
         )
         assert window.output_text == "A"
-        assert window.camera_view.hud_code_text == "A"
-        assert window.camera_view.hud_code_status == "idle"
+        assert window.camera_view.hud_code_text is None
+        assert window.camera_view.code_hud_rect() is None
+        assert window.lab_lookup_panel.query_display_label.text() == "A"
         assert window.camera_view.commit_confirmation is not None
         assert window.camera_view.commit_confirmation.label == "A"
         assert window.camera_view.commit_confirmation.low_confidence is False
-        assert window.camera_view.code_hud_rect() is not None
         assert window.camera_view.commit_confirmation_rect() is not None
 
         # Starting next stroke (INKING) immediately dismisses commit confirmation HUD.
@@ -3528,12 +3598,14 @@ def test_p1_hud_risk_tiered_dwell_soft_undo_handedness_dock_and_onboarding_dista
         assert right_lab is not None and right_lab.button_state is not None
         assert all(reg.x_min >= 0.75 for reg in right_lab.button_state.regions)
 
-        # 6. Complete matched code 'A3K8' -> HUD shows matched, risk-tiered CLEAR_ALL=0.95s,
-        #    and soft-undo restores wiped code within window.
-        window.append_character("K8")
+        # 6. Complete matched code 'ETH96' -> sidebar matches record, risk-tiered CLEAR_ALL=0.95s,
+        #    and soft-undo swaps Undo button label to '↶ Khôi phục' until restored.
+        window.start_new_lab_lookup()
+        window.append_character("ETH96")
         assert window.camera_view.commit_confirmation is None
-        assert window.camera_view.hud_code_text == "A3K8"
-        assert window.camera_view.hud_code_status == "matched"
+        assert window.camera_view.hud_code_text is None
+        assert window.lab_lookup_panel.matched_record is not None
+        assert window.lab_lookup_panel.matched_record.code == "ETH96"
         assert (
             window._dwell_buttons.duration_for(DwellButtonId.CLEAR_ALL) == DEFAULT_CLEAR_ALL_DWELL_S
         )
@@ -3543,6 +3615,7 @@ def test_p1_hud_risk_tiered_dwell_soft_undo_handedness_dock_and_onboarding_dista
         assert window.output_text == ""
         assert window.camera_view.commit_confirmation is None
         assert window.can_restore_cleared_text is True
+        assert window._dwell_buttons.regions[0].label == "↶ Khôi phục"
         assert "khôi phục" in window.feedback_message.lower()
 
         # Feedback banner + TOO_CLOSE active together must not bleed green brush onto corner badges.
@@ -3566,16 +3639,19 @@ def test_p1_hud_risk_tiered_dwell_soft_undo_handedness_dock_and_onboarding_dista
         assert dist_corner.green() < 100
 
         assert window.undo_last_stroke() is True
-        assert window.output_text == "A3K8"
+        assert window.output_text == "ETH96"
         assert window.can_restore_cleared_text is False
+        assert window._dwell_buttons.regions[0].label == "↶ Lùi nét"
 
-        # Switching mode hides Demo HUD cleanly.
+        # Switching modes leaves code HUD off and preserves Demo sidebar query when returning.
         window.experiment_mode_button.click()
         qt_app.processEvents()
         assert window.camera_view.hud_code_text is None
         window.demo_mode_button.click()
         qt_app.processEvents()
-        assert window.camera_view.hud_code_text == "A3K8"
+        assert window.camera_view.hud_code_text is None
+        assert window.lab_lookup_panel.matched_record is not None
+        assert window.lab_lookup_panel.matched_record.code == "ETH96"
     finally:
         window.close()
         qt_app.processEvents()
@@ -3589,38 +3665,43 @@ def test_demo_mode_backspace_soft_undo_recovery_and_isolation(
     from airwriting.core.tracking import TrackingResult
 
     config = load_config()
-    window = MainWindow(config, auto_start=False)
+    window = MainWindow(
+        config,
+        interaction_mechanism=M3SpacebarMechanism(config),
+        auto_start=False,
+    )
     window.show()
     qt_app.processEvents()
     try:
-        window.append_character("A3K8")
-        assert window.output_text == "A3K8"
+        window.append_character("ETH96")
+        assert window.output_text == "ETH96"
 
-        # 1. Deleting '8' in Demo Mode arms 4s soft-undo with descriptive feedback.
+        # 1. Deleting '6' in Demo Mode arms 4s soft-undo with descriptive feedback.
         assert window.delete_character_or_clear_canvas() is True
-        assert window.output_text == "A3K"
+        assert window.output_text == "ETH9"
         assert window.can_restore_cleared_text is True
-        assert "Đã xóa '8'" in window.feedback_message
+        assert "Đã xóa '6'" in window.feedback_message
         assert "khôi phục" in window.feedback_message.lower()
 
-        # Calling undo_last_stroke on an empty canvas restores "A3K8" and matched HUD status.
+        # Calling undo_last_stroke on an empty canvas restores "ETH96" and matched sidebar card.
         assert window.undo_last_stroke() is True
-        assert window.output_text == "A3K8"
-        assert window.camera_view.hud_code_status == "matched"
+        assert window.output_text == "ETH96"
+        assert window.lab_lookup_panel.matched_record is not None
+        assert window.lab_lookup_panel.matched_record.code == "ETH96"
         assert window.can_restore_cleared_text is False
 
         # 2. Expired soft-undo buffer does not resurrect deleted character.
         assert window.delete_character_or_clear_canvas() is True
-        assert window.output_text == "A3K"
+        assert window.output_text == "ETH9"
         window._expire_undo_clear_buffer()
         assert window.can_restore_cleared_text is False
         assert window.undo_last_stroke() is False
-        assert window.output_text == "A3K"
+        assert window.output_text == "ETH9"
 
         # 3. Starting INKING expires armed text-undo and keeps stroke-undo priority.
-        window.append_character("8")
+        window.append_character("6")
         assert window.delete_character_or_clear_canvas() is True
-        assert window.output_text == "A3K"
+        assert window.output_text == "ETH9"
         assert window.can_restore_cleared_text is True
 
         # Bring fingertip inside ROI (HOVER) before pressing Space so M3 arms eligibility.
@@ -3673,16 +3754,171 @@ def test_demo_mode_backspace_soft_undo_recovery_and_isolation(
         assert snap is not None and len(snap.completed_strokes) == 1
         assert window.can_restore_cleared_text is False
         assert window.undo_last_stroke() is True
-        assert window.output_text == "A3K"
+        assert window.output_text == "ETH9"
         assert window.undo_last_stroke() is False
 
         # 4. Deleting outside Demo Mode never arms Demo soft-undo recovery.
         window.collector_mode_button.click()
         qt_app.processEvents()
         assert window.delete_character_or_clear_canvas() is True
-        assert window.output_text == "A3"
+        assert window.output_text == "ETH"
         assert window.can_restore_cleared_text is False
         assert window.undo_last_stroke() is False
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_outer_belt_mid_stroke_lock_and_out_of_range_stroke_preservation(
+    qt_app: QCoreApplication,
+) -> None:
+    """Mid-stroke INKING locks outer-belt dwell, and outer-belt OUT_OF_RANGE keeps strokes."""
+    config = load_config()
+    window = MainWindow(
+        config,
+        interaction_mechanism=M3SpacebarMechanism(config),
+        auto_start=False,
+    )
+    window.show()
+    qt_app.processEvents()
+    try:
+        undo_btn = window._dwell_buttons.regions[0]
+        ux = (undo_btn.x_min + undo_btn.x_max) / 2.0
+        uy = (undo_btn.y_min + undo_btn.y_max) / 2.0
+
+        # Begin INKING inside ROI, then glide up into top outer belt while still INKING:
+        # mid-stroke lock must block Undo hover/trigger so strokes are never cut off mid-write.
+        window.process_tracking_result(_tracking_result(1.0, (0.45, 0.45)))
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        window.process_tracking_result(_tracking_result(1.1, (0.45, 0.45)))
+        window.process_tracking_result(_tracking_result(1.3, (ux, uy)))
+        dwell_state = window.camera_view.dwell_button_state
+        assert dwell_state is not None
+        assert dwell_state.hovered_id is None
+        assert dwell_state.suppress_ink is False
+
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        done = window.process_tracking_result(_tracking_result(1.4, (0.50, 0.50)))
+        assert done is not None and len(done.completed_strokes) == 1
+
+        # Now pen is up: pointing into top outer belt (OUT_OF_RANGE raw_frame_point) activates
+        # Undo dwell WITHOUT wiping completed strokes from the interaction buffer.
+        belt_out = TrackingResult(
+            state=TrackingState.OUT_OF_RANGE,
+            handedness=Handedness.RIGHT,
+            raw_frame_point=(ux, uy),
+            frame_point=None,
+            roi_point=None,
+            landmarks=None,
+            timestamp=2.0,
+        )
+        window.process_tracking_result(belt_out)
+        assert window.camera_view.dwell_button_state is not None
+        assert window.camera_view.dwell_button_state.hovered_id == undo_btn.button_id
+        assert window.interaction_snapshot is not None
+        assert len(window.interaction_snapshot.completed_strokes) == 1
+
+        # Completing 0.5s dwell triggers Undo on that single completed stroke cleanly.
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.OUT_OF_RANGE,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(ux, uy),
+                frame_point=None,
+                roi_point=None,
+                landmarks=None,
+                timestamp=2.55,
+            )
+        )
+        assert window.interaction_snapshot is not None
+        assert window.interaction_snapshot.completed_strokes == ()
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_flexible_lab_query_touchless_copy_and_experiment_hud_lifecycle(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    """Long free-form text activates Copy+New dwell, and Experiment HUD syncs with phases."""
+    from PyQt6.QtWidgets import QApplication
+
+    from airwriting.experiment.runner_session import RunnerSession, RunnerState
+    from airwriting.experiment.telemetry import TelemetryCsvWriter
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.lab_lookup import LAB_COPY_BUTTON_ID
+
+    class StubRecognizer:
+        def predict_top_k(self, sample: object, k: int = 3) -> list[Prediction]:
+            del sample, k
+            return [Prediction("0", 90.0)]
+
+    config = load_config()
+    session = RunnerSession(
+        config,
+        recognizer=StubRecognizer(),
+        official_writer=TelemetryCsvWriter(tmp_path / "official.csv"),
+    )
+    window = MainWindow(config, experiment_session=session, auto_start=False)
+    window.show()
+    qt_app.processEvents()
+    try:
+        # 1. Arbitrary >4 char text shows in full, neutral unmatched notice, Copy + New Lookup dwell
+        window.append_character("LAB2026")
+        assert window.lab_lookup_panel.query_display_label.text() == "LAB2026"
+        assert window.lab_lookup_panel.is_not_found is True
+        lab_state = window.camera_view.lab_dwell_state
+        assert lab_state is not None and lab_state.button_state is not None
+        copy_reg = next(
+            r for r in lab_state.button_state.regions if r.button_id == LAB_COPY_BUTTON_ID
+        )
+        cx = (copy_reg.x_min + copy_reg.x_max) / 2.0
+        cy = (copy_reg.y_min + copy_reg.y_max) / 2.0
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.OUT_OF_RANGE,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(cx, cy),
+                frame_point=None,
+                roi_point=None,
+                landmarks=None,
+                timestamp=1.0,
+            )
+        )
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.OUT_OF_RANGE,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(cx, cy),
+                frame_point=None,
+                roi_point=None,
+                landmarks=None,
+                timestamp=1.6,
+            )
+        )
+        clipboard = QApplication.clipboard()
+        assert clipboard is not None
+        assert clipboard.text() == "LAB2026"
+        assert "Đã sao chép" in window.camera_view.feedback_banner
+
+        # 2. Experiment Runner sets ExperimentTargetHud in WARM_UP and clears on mode exit
+        window.experiment_mode_button.click()
+        qt_app.processEvents()
+        assert window.camera_view.experiment_hud is None
+        window.experiment_runner_widget.start_button.click()
+        assert session.state is RunnerState.PRE_BLOCK
+        window.experiment_runner_widget.begin_block_button.click()
+        assert session.state is RunnerState.WARM_UP
+        assert window.is_facilitator_drawer_open is False
+        hud = window.camera_view.experiment_hud
+        assert hud is not None
+        assert hud.target_char == session.view.target_char
+        assert hud.phase_label == "Làm quen"
+
+        window.demo_mode_button.click()
+        qt_app.processEvents()
+        assert window.camera_view.experiment_hud is None
     finally:
         window.close()
         qt_app.processEvents()

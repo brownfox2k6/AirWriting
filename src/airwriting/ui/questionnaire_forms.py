@@ -18,7 +18,6 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QRadioButton,
-    QScrollArea,
     QSlider,
     QVBoxLayout,
     QWidget,
@@ -27,7 +26,6 @@ from PyQt6.QtWidgets import (
 from airwriting.experiment.questionnaires import (
     NASA_TLX_SUBSCALES,
     compute_nasa_tlx_total,
-    compute_sus_score,
     validate_mechanism_ranking,
 )
 
@@ -217,6 +215,8 @@ class NasaTlxFormWidget(QWidget):
             slider.setRange(0, 100)
             slider.setSingleStep(5)
             slider.setPageStep(10)
+            slider.setTickPosition(QSlider.TickPosition.TicksBelow)
+            slider.setTickInterval(10)
             slider.setValue(50)
 
             val_label = QLabel("Chưa nhập")
@@ -336,11 +336,6 @@ class SusRankingFormWidget(QWidget):
         title_label.setStyleSheet("font-size: 16px; font-weight: bold;")
         root_layout.addWidget(title_label)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        content = QWidget()
-        content_layout = QVBoxLayout(content)
-
         self._sus_groups: list[QButtonGroup] = []
         self._sus_buttons: list[dict[int, QRadioButton]] = []
         for question_text in SUS_QUESTIONS_VI:
@@ -357,7 +352,7 @@ class SusRankingFormWidget(QWidget):
                 radio.toggled.connect(lambda _checked: self._refresh_validation())
                 q_layout.addWidget(radio)
             q_layout.addWidget(QLabel("Hoàn toàn đồng ý"))
-            content_layout.addWidget(q_box)
+            root_layout.addWidget(q_box)
             self._sus_groups.append(group)
             self._sus_buttons.append(btn_map)
 
@@ -375,7 +370,7 @@ class SusRankingFormWidget(QWidget):
             col_layout.addWidget(combo)
             rank_layout.addLayout(col_layout)
             self._rank_combos.append(combo)
-        content_layout.addWidget(rank_box)
+        root_layout.addWidget(rank_box)
 
         comment_box = QGroupBox("Nhận xét thêm (không bắt buộc)")
         comment_layout = QVBoxLayout(comment_box)
@@ -383,10 +378,7 @@ class SusRankingFormWidget(QWidget):
         self._comment_edit.setPlaceholderText("Ghi nhận cảm nhận, góp ý về 3 cơ chế...")
         self._comment_edit.setMaximumHeight(80)
         comment_layout.addWidget(self._comment_edit)
-        content_layout.addWidget(comment_box)
-
-        scroll.setWidget(content)
-        root_layout.addWidget(scroll, stretch=1)
+        root_layout.addWidget(comment_box)
 
         self._validation_label = QLabel("")
         self._validation_label.setWordWrap(True)
@@ -529,8 +521,5 @@ class SusRankingFormWidget(QWidget):
             return
 
         assert answers is not None
-        sus_score = compute_sus_score(answers)
-        self._validation_label.setText(
-            f"Đã nhập đủ dữ liệu hợp lệ (SUS dự kiến: {sus_score:.1f} / 100)."
-        )
+        self._validation_label.setText("Đã nhập đủ dữ liệu hợp lệ. Bấm 'Hoàn tất bảng hỏi' để gửi.")
         self._submit_btn.setEnabled(True)

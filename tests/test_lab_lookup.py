@@ -14,17 +14,22 @@ from airwriting.ui.lab_lookup import (
     LabSampleRecord,
 )
 
-_CODE_PATTERN = re.compile(r"^[0-9A-Z]{4}\Z")
+_CODE_PATTERN = re.compile(r"^[0-9A-Z]{2,12}\Z")
 
 
-def test_default_lab_catalog_json_contains_15_to_20_valid_unique_4_char_codes() -> None:
-    """Default config/lab_catalog.json must hold 15-20 valid, diverse, unique 4-char codes."""
+def test_default_lab_catalog_json_contains_realistic_variable_length_codes() -> None:
+    """Default config/lab_catalog.json must hold 20-30 valid, diverse, variable-length codes."""
     assert DEFAULT_LAB_CATALOG_PATH.is_file()
     catalog = LabCatalog.from_json(DEFAULT_LAB_CATALOG_PATH)
 
-    assert 15 <= len(catalog) <= 20
+    assert 20 <= len(catalog) <= 30
     codes = [record.code for record in catalog.records]
     assert len(set(codes)) == len(codes)
+
+    lengths = {len(code) for code in codes}
+    assert min(lengths) <= 3
+    assert max(lengths) >= 7
+    assert len(lengths) >= 4
 
     digits_seen: set[str] = set()
     letters_seen: set[str] = set()
@@ -40,30 +45,25 @@ def test_default_lab_catalog_json_contains_15_to_20_valid_unique_4_char_codes() 
             else:
                 letters_seen.add(ch)
 
-    # Ensure diverse coverage across digits and letters (0-9, A-Z).
     assert len(digits_seen) >= 8
     assert len(letters_seen) >= 15
 
-    # Example codes from Issue #39 spec are present for immediate Demo Mode walkthroughs.
-    for expected_code in ("A3K8", "C5T2", "0B7M", "Z4Q9", "H1P6", "L8V3", "W2N5"):
+    # Realistic chemical, buffer, equipment, and batch sample codes are immediately searchable.
+    for expected_code in ("ACE99", "ACN99", "ETH96", "PH7", "H2O2", "EQBAL01", "SMP2026A"):
         assert catalog.lookup_exact(expected_code) is not None
 
 
 def test_lab_catalog_suggest_by_prefix_and_lookup_exact_behavior() -> None:
-    """suggest_by_prefix returns deterministic prefix matches; lookup_exact matches 4 chars."""
+    """suggest_by_prefix returns deterministic prefix matches; lookup_exact matches any length."""
     catalog = LabCatalog.from_json()
 
     # Prefix 'A' returns up to 3 deterministic matches starting with 'A'.
     a_suggestions = catalog.suggest_by_prefix("A", limit=3)
-    assert 1 <= len(a_suggestions) <= 3
-    assert all(rec.code.startswith("A") for rec in a_suggestions)
-    assert [rec.code for rec in a_suggestions] == sorted(rec.code for rec in a_suggestions)
+    assert [rec.code for rec in a_suggestions] == ["ACE99", "ACN99", "AGNO3"]
 
     # Case-insensitive & whitespace-tolerant lookup.
-    a3_suggestions = catalog.suggest_by_prefix(" a3 ", limit=3)
-    assert a3_suggestions
-    assert any(rec.code == "A3K8" for rec in a3_suggestions)
-    assert all(rec.code.startswith("A3") for rec in a3_suggestions)
+    ac_suggestions = catalog.suggest_by_prefix(" ac ", limit=3)
+    assert [rec.code for rec in ac_suggestions] == ["ACE99", "ACN99"]
 
     # Respects custom limit and empty/unknown prefixes.
     assert len(catalog.suggest_by_prefix("A", limit=1)) == 1
@@ -72,28 +72,38 @@ def test_lab_catalog_suggest_by_prefix_and_lookup_exact_behavior() -> None:
     assert catalog.suggest_by_prefix("   ") == []
     assert catalog.suggest_by_prefix("QQ") == []
 
-    # Exact lookup requires full 4-char match.
-    rec = catalog.lookup_exact("a3k8")
+    # Exact lookup supports 3-char, 5-char, and 8-char codes alike.
+    assert catalog.lookup_exact("ph7") is not None
+    rec = catalog.lookup_exact("eth96")
     assert rec is not None
-    assert rec.code == "A3K8"
-    assert catalog.lookup_exact("A3K") is None
-    assert catalog.lookup_exact("A3K89") is None
+    assert rec.code == "ETH96"
+    assert catalog.lookup_exact("SMP2026A") is not None
+    assert catalog.lookup_exact("ETH") is None
+    assert catalog.lookup_exact("ETH96X") is None
     assert catalog.lookup_exact("ZZZZ") is None
 
 
 def test_lab_catalog_rejects_invalid_records_duplicates_and_bad_json(tmp_path: Path) -> None:
-    """Validation rejects non-4-char codes, illegal chars, duplicates, and malformed schemas."""
+    """Validation rejects <2 or >12 char codes, illegal chars, duplicates, and bad JSON."""
     with pytest.raises(ValueError):
         LabSampleRecord(
-            code="A3K",
-            name="Short",
+            code="A",
+            name="Too Short",
             category="Cat",
             location="Shelf 1",
             safety_note="Note",
         )
     with pytest.raises(ValueError):
         LabSampleRecord(
-            code="a3k8",
+            code="ABCDEFGHIJKLM",
+            name="Too Long",
+            category="Cat",
+            location="Shelf 1",
+            safety_note="Note",
+        )
+    with pytest.raises(ValueError):
+        LabSampleRecord(
+            code="eth96",
             name="Lowercase",
             category="Cat",
             location="Shelf 1",
@@ -101,7 +111,7 @@ def test_lab_catalog_rejects_invalid_records_duplicates_and_bad_json(tmp_path: P
         )
     with pytest.raises(ValueError):
         LabSampleRecord(
-            code="A3-8",
+            code="ETH-96",
             name="Symbol",
             category="Cat",
             location="Shelf 1",
@@ -109,7 +119,7 @@ def test_lab_catalog_rejects_invalid_records_duplicates_and_bad_json(tmp_path: P
         )
     with pytest.raises(ValueError):
         LabSampleRecord(
-            code="A3K8",
+            code="ETH96",
             name="   ",
             category="Cat",
             location="Shelf 1",
@@ -117,7 +127,7 @@ def test_lab_catalog_rejects_invalid_records_duplicates_and_bad_json(tmp_path: P
         )
 
     dup_record = LabSampleRecord(
-        code="A3K8",
+        code="ETH96",
         name="Ethanol",
         category="Solvent",
         location="F1",
@@ -128,12 +138,12 @@ def test_lab_catalog_rejects_invalid_records_duplicates_and_bad_json(tmp_path: P
 
     catalog = LabCatalog([dup_record])
     with pytest.raises(ValueError):
-        catalog.suggest_by_prefix("A", limit=-1)
+        catalog.suggest_by_prefix("E", limit=-1)
     with pytest.raises(ValueError):
-        catalog.suggest_by_prefix("A", limit=True)
+        catalog.suggest_by_prefix("E", limit=True)
 
     bad_json_path = tmp_path / "bad_catalog.json"
-    bad_json_path.write_text(json.dumps({"samples": [{"code": "A3K8"}]}), encoding="utf-8")
+    bad_json_path.write_text(json.dumps({"samples": [{"code": "ETH96"}]}), encoding="utf-8")
     with pytest.raises(ValueError):
         LabCatalog.from_json(bad_json_path)
 
@@ -360,10 +370,10 @@ def test_lab_dwell_post_trigger_suppress_ink_and_stale_trigger_cleanup() -> None
     assert ctrl.update((x2, y2), timestamp_s=4.50).triggered_new_lookup is True
 
 
-def test_lab_lookup_panel_touchless_only_renders_4_char_slots_and_zero_buttons(
+def test_lab_lookup_panel_touchless_only_renders_flexible_query_and_zero_buttons(
     qt_app: object,
 ) -> None:
-    """Touchless LabLookupPanel shows 4-char code slots and hides all QPushButtons."""
+    """Touchless LabLookupPanel shows flexible-length query & hides all QPushButtons."""
     from PyQt6.QtWidgets import QPushButton
 
     from airwriting.ui.lab_lookup import LabLookupPanel
@@ -375,32 +385,79 @@ def test_lab_lookup_panel_touchless_only_renders_4_char_slots_and_zero_buttons(
     def visible_buttons() -> list[QPushButton]:
         return [btn for btn in panel.findChildren(QPushButton) if not btn.isHidden()]
 
-    assert [lbl.text() for lbl in panel.code_slot_labels] == ["_", "_", "_", "_"]
+    assert panel.query_display_label.text() == "Viết trong khung..."
     assert visible_buttons() == []
 
-    # Prefix 'A3' populates first two slots and keeps buttons hidden (dwell lives on camera)
-    panel.set_query("a3")
-    assert [lbl.text() for lbl in panel.code_slot_labels] == ["A", "3", "_", "_"]
-    assert len(panel.suggestions) >= 1
+    # Prefix 'AC' displays exact query text and populates preview chips without buttons
+    panel.set_query("ac")
+    assert panel.query_display_label.text() == "AC"
+    assert len(panel.suggestions) == 2
+    assert any(not lbl.isHidden() for lbl in panel.suggestion_preview_labels)
     assert visible_buttons() == []
 
-    # Matched 4-char code populates all 4 slots and displays result card without buttons
-    matched = panel.set_query("A3K8")
-    assert matched is not None
-    assert [lbl.text() for lbl in panel.code_slot_labels] == ["A", "3", "K", "8"]
+    # Matched 3-char & 5-char realistic codes display result card without buttons
+    matched_ph7 = panel.set_query("PH7")
+    assert matched_ph7 is not None
+    assert panel.query_display_label.text() == "PH7"
     assert not panel.result_card.isHidden()
     assert visible_buttons() == []
 
-    # Unknown 4-char code shows not-found banner cleanly with zero buttons
-    assert panel.set_query("ZZZZ") is None
-    assert [lbl.text() for lbl in panel.code_slot_labels] == ["Z", "Z", "Z", "Z"]
+    matched = panel.set_query("ETH96")
+    assert matched is not None
+    assert panel.query_display_label.text() == "ETH96"
+    assert not panel.result_card.isHidden()
+    assert visible_buttons() == []
+
+    # Longer realistic code (8 chars) displays in full and matches catalog entry
+    matched_sample = panel.set_query("SMP2026A")
+    assert matched_sample is not None
+    assert panel.query_display_label.text() == "SMP2026A"
+    assert not panel.result_card.isHidden()
+
+    # Unknown free-form code displays in full with calm notice & zero buttons
+    assert panel.set_query("LAB-2026-X") is None
+    assert panel.query_display_label.text() == "LAB-2026-X"
     assert not panel.not_found_label.isHidden()
     assert visible_buttons() == []
 
     panel.reset()
-    assert [lbl.text() for lbl in panel.code_slot_labels] == ["_", "_", "_", "_"]
+    assert panel.query_display_label.text() == "Viết trong khung..."
+    assert panel.not_found_label.isHidden()
     assert visible_buttons() == []
     panel.close()
+
+
+def test_lab_dwell_controller_supports_touchless_copy_alongside_suggestions_and_actions() -> None:
+    """LabLookupDwellController includes LAB_COPY_BUTTON_ID in outer belt when text exists."""
+    from airwriting.ui.lab_lookup import (
+        LAB_COPY_BUTTON_ID,
+        LAB_NEW_LOOKUP_BUTTON_ID,
+        LabLookupDwellController,
+    )
+
+    catalog = LabCatalog.from_json()
+    suggestions = catalog.suggest_by_prefix("A", limit=2)
+    ctrl = LabLookupDwellController(dwell_duration_s=0.5)
+
+    state = ctrl.set_suggestions(suggestions, include_copy=True)
+    assert state.button_state is not None
+    ids = [r.button_id for r in state.button_state.regions]
+    assert ids == ["lab_sug_0", "lab_sug_1", LAB_COPY_BUTTON_ID]
+
+    copy_region = next(r for r in state.button_state.regions if r.button_id == LAB_COPY_BUTTON_ID)
+    cx = (copy_region.x_min + copy_region.x_max) / 2.0
+    cy = (copy_region.y_min + copy_region.y_max) / 2.0
+    ctrl.update((cx, cy), timestamp_s=1.0)
+    fired = ctrl.update((cx, cy), timestamp_s=1.5)
+    assert fired.triggered_copy is True
+
+    # Arbitrary >4 char unmatched string activates Copy + New Lookup action buttons
+    action_state = ctrl.set_action_buttons(show_copy=True, show_new_lookup=True)
+    assert action_state.button_state is not None
+    assert [r.button_id for r in action_state.button_state.regions] == [
+        LAB_COPY_BUTTON_ID,
+        LAB_NEW_LOOKUP_BUTTON_ID,
+    ]
 
 
 def test_lab_dwell_controller_mirrors_left_right_dock_side_by_handedness() -> None:

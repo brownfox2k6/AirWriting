@@ -103,7 +103,7 @@ def test_locked_default_config_catalog_and_dollar_p_recognizer() -> None:
     assert config.recognition.top_k == 3
 
     catalog = LabCatalog.from_json()
-    assert len(catalog.records) == 18
+    assert len(catalog.records) == 24
 
     recognizer = create_recognizer(config)
     sample_zero_path = next(TRAJECTORIES_DIR.rglob("0_*.json"))
@@ -273,7 +273,7 @@ def test_main_window_headless_smoke_across_all_three_modes(qt_app: QCoreApplicat
     window = MainWindow(config, auto_start=False)
     try:
         assert window.app_mode is AppMode.DEMO
-        assert len(window.lab_catalog.records) == 18
+        assert len(window.lab_catalog.records) == 24
         assert window.recognizer is not None
 
         window.set_app_mode(AppMode.DATA_COLLECTOR)

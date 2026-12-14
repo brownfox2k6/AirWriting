@@ -12,6 +12,7 @@ from airwriting.config import load_config
 from airwriting.core.camera import DEFAULT_TARGET_FPS
 from airwriting.core.tracking import MediaPipeHandDetector
 from airwriting.ui.main_window import MainWindow
+from airwriting.ui.theme import build_app_stylesheet
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,6 +48,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     config = load_config(path=args.config)
 
     app = QApplication(sys.argv if argv is None else ["airwriting", *argv])
+    app.setStyleSheet(build_app_stylesheet())
     window = MainWindow(
         config,
         hand_detector_factory=lambda: MediaPipeHandDetector(mirrored=True),

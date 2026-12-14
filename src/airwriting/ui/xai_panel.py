@@ -8,7 +8,15 @@ from typing import Any, Final, cast
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPaintEvent, QPen, QPolygonF
-from PyQt6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from airwriting.config import AppConfig, load_config
 from airwriting.core.trajectory import CharacterSample, Stroke
@@ -220,7 +228,7 @@ def _paint_comparison_canvas(
         painter.drawText(
             square.adjusted(8.0, 8.0, -8.0, -8.0),
             int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
-            "Commit một ký tự để đối chiếu quỹ đạo với mẫu chuẩn.",
+            "Chốt ký tự để xem đối chiếu quỹ đạo.",
         )
         return
 
@@ -235,7 +243,7 @@ class _XAICanvasWidget(QWidget):
         super().__init__(cast(Any, parent))
         self._user_strokes: tuple[NormalizedStroke, ...] = ()
         self._reference_strokes: tuple[NormalizedStroke, ...] = ()
-        self.setFixedSize(184, 184)
+        self.setFixedSize(160, 160)
 
     def set_strokes(
         self,
@@ -275,44 +283,105 @@ class XAIExplainPanel(QWidget):
         self._confidence: float | None = None
         self._user_norm: tuple[NormalizedStroke, ...] = ()
         self._ref_norm: tuple[NormalizedStroke, ...] = ()
+        self._expanded: bool = False
+        self._user_pinned: bool = False
 
-        self._summary_label = QLabel(
-            "Chưa có dữ liệu đối chiếu sau Commit.",
-            parent=self,
-        )
+        self._summary_label = QLabel("Quỹ đạo đối chiếu", parent=self)
         self._summary_label.setWordWrap(True)
+        self._summary_label.setStyleSheet("color: #E2E8F0; font-size: 12px; font-weight: 600;")
+
+        self.toggle_button = QPushButton("Xem ▸", parent=self)
+        self.toggle_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_button.setStyleSheet(
+            "QPushButton { background-color: #0F172A; color: #93C5FD; "
+            "border: 1px solid #334155; border-radius: 6px; padding: 3px 8px; "
+            "font-size: 11px; font-weight: 600; } "
+            "QPushButton:hover { border-color: #38BDF8; color: #E2E8F0; }"
+        )
+        self.toggle_button.clicked.connect(
+            lambda: self.set_expanded(not self._expanded, user_action=True)
+        )
+
+        self._details_container = QWidget(self)
         self._canvas = _XAICanvasWidget(parent=self)
         self._legend_chips: list[QLabel] = []
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
         self._build_layout()
+        self.set_expanded(False)
 
     def _build_layout(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(4)
+        root.setSpacing(0)
 
-        group = QGroupBox("Đối chiếu quỹ đạo (XAI nhẹ)", parent=self)
-        layout = QVBoxLayout(group)
+        card = QFrame(self)
+        card.setStyleSheet(
+            "QFrame#xaiCard { background-color: #1E293B; border: 1px solid #334155; "
+            "border-radius: 10px; }"
+        )
+        card.setObjectName("xaiCard")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(6)
-        layout.addWidget(self._summary_label)
-        layout.addWidget(self._canvas, alignment=Qt.AlignmentFlag.AlignHCenter)
 
-        legend_row = QHBoxLayout()
-        legend_row.setSpacing(5)
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(8)
+        header_row.addWidget(self._summary_label, stretch=1)
+        header_row.addWidget(self.toggle_button)
+        layout.addLayout(header_row)
+
+        details_layout = QVBoxLayout(self._details_container)
+        details_layout.setContentsMargins(0, 2, 0, 0)
+        details_layout.setSpacing(6)
+        details_layout.addWidget(self._canvas, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        legend_pill = QFrame(self._details_container)
+        legend_pill.setStyleSheet(
+            "QFrame { background-color: #0F172A; border: 1px solid #1E293B; border-radius: 6px; }"
+        )
+        legend_row = QHBoxLayout(legend_pill)
+        legend_row.setContentsMargins(8, 3, 8, 3)
+        legend_row.setSpacing(6)
         for idx, (r, g, b) in enumerate(STROKE_COLOR_PALETTE, start=1):
             label_suffix = "+" if idx == len(STROKE_COLOR_PALETTE) else ""
-            chip = QLabel(f"● Nét {idx}{label_suffix}", parent=group)
-            chip.setStyleSheet(f"color: rgb({r}, {g}, {b}); font-size: 10px; font-weight: bold;")
+            chip = QLabel(f"● Nét {idx}{label_suffix}", parent=legend_pill)
+            chip.setStyleSheet(
+                f"color: rgb({r}, {g}, {b}); font-size: 10px; font-weight: bold; "
+                "background: transparent; border: none;"
+            )
             legend_row.addWidget(chip)
             self._legend_chips.append(chip)
-        ref_chip = QLabel("┄ Mẫu chuẩn", parent=group)
-        ref_chip.setStyleSheet("font-size: 10px;")
+        ref_chip = QLabel("┄ Mẫu chuẩn", parent=legend_pill)
+        ref_chip.setStyleSheet(
+            "color: #CBD5E1; font-size: 10px; background: transparent; border: none;"
+        )
         legend_row.addWidget(ref_chip)
         self._legend_chips.append(ref_chip)
         legend_row.addStretch(1)
-        layout.addLayout(legend_row)
-        root.addWidget(group)
+        details_layout.addWidget(legend_pill)
+
+        layout.addWidget(self._details_container)
+        root.addWidget(card)
+
+    @property
+    def is_expanded(self) -> bool:
+        """Return whether the trajectory comparison canvas is currently visible."""
+        return self._expanded
+
+    @property
+    def is_user_pinned(self) -> bool:
+        """Return whether the user manually expanded the panel."""
+        return self._user_pinned
+
+    def set_expanded(self, expanded: bool, *, user_action: bool = False) -> None:
+        """Show or collapse the trajectory comparison canvas and legend."""
+        self._expanded = expanded
+        if user_action:
+            self._user_pinned = expanded
+        self._details_container.setVisible(expanded)
+        self.toggle_button.setText("Thu gọn ▾" if expanded else "Xem ▸")
 
     @property
     def user_sample(self) -> CharacterSample | None:
@@ -411,7 +480,7 @@ class XAIExplainPanel(QWidget):
         self._confidence = None
         self._user_norm = ()
         self._ref_norm = ()
-        self._summary_label.setText("Chưa có dữ liệu đối chiếu sau Commit.")
+        self._summary_label.setText("Quỹ đạo đối chiếu")
         self._canvas.set_strokes((), ())
 
     def render_canvas_image(self, size: int = 200) -> QImage:
@@ -435,9 +504,8 @@ class XAIExplainPanel(QWidget):
         conf_suffix = f" ({self._confidence:.0f}%)" if self._confidence is not None else ""
         if self._user_sample is not None and self._reference_label is not None:
             self._summary_label.setText(
-                f"Bạn viết ({user_count} nét) vs Mẫu '{self._reference_label}'{conf_suffix} "
-                f"({ref_count} nét chuẩn)"
+                f"Quỹ đạo: '{self._reference_label}'{conf_suffix} · {user_count}/{ref_count} nét"
             )
         elif self._reference_label is not None:
-            self._summary_label.setText(f"Mẫu chuẩn '{self._reference_label}' ({ref_count} nét)")
+            self._summary_label.setText(f"Quỹ đạo: '{self._reference_label}' · {ref_count} nét")
         self._canvas.set_strokes(self._user_norm, self._ref_norm)

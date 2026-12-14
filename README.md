@@ -8,8 +8,8 @@ AirWriting là hệ thống nhận diện chữ viết trên không bằng webca
 ## 1. Persona & Kịch bản sử dụng (Scenario)
 
 ### Persona 1 — Kỹ thuật viên phòng thí nghiệm / xưởng sản xuất (`Demo Mode`)
-- **Bối cảnh**: Đang đeo găng tay bảo hộ hoặc tay dính hóa chất/dầu mỡ, cần tra cứu nhanh mã mẫu 4 ký tự (gồm cả chữ số `0–9` và chữ cái `A–Z`, ví dụ `A3K8`, `0B7M`, `H1P6`) mà không chạm bàn phím hay chuột.
-- **Kịch bản**: Người dùng đưa ngón trỏ vào khung **Active ROI**, viết trực tiếp từng ký tự đa nét trong không trung. Hệ thống phản hồi trạng thái mã hóa kép (màu sắc + hình dạng con trỏ + nhãn chữ + âm thanh Earcon), hiển thị gợi ý **Top-3** & **Autocomplete không chạm** từ danh mục 18 mã mẫu (`config/lab_catalog.json`), kèm ô đối chiếu quỹ đạo **XAI** nhẹ và nút sao chép clipboard.
+- **Bối cảnh**: Đang đeo găng tay bảo hộ hoặc tay dính hóa chất/dầu mỡ, cần tra cứu nhanh mã hóa chất, dung dịch chuẩn, thiết bị hoặc mã mẫu thực tế (ví dụ `ETH96`, `PH7`, `H2O2`, `EQBAL01`, `SMP2026A`) mà không chạm bàn phím hay chuột.
+- **Kịch bản**: Người dùng đưa ngón trỏ vào khung **Active ROI**, viết trực tiếp từng ký tự đa nét trong không trung. Hệ thống phản hồi trạng thái mã hóa kép (màu sắc + hình dạng con trỏ + nhãn chữ + âm thanh Earcon), hiển thị gợi ý **Top-3** & **Autocomplete không chạm** từ danh mục 24 mã phòng Lab (`config/lab_catalog.json`), kèm ô đối chiếu quỹ đạo **XAI** nhẹ và nút sao chép clipboard.
 
 ### Persona 2 — Điều phối viên & Người tham gia thực nghiệm HCI (`Experiment Runner`)
 - **Bối cảnh**: Đánh giá đối chứng trong cùng chủ thể (*within-subjects*) 3 cơ chế phân đoạn nét:
@@ -23,7 +23,7 @@ AirWriting là hệ thống nhận diện chữ viết trên không bằng webca
 ```text
 config/
   default_config.json          # Cấu hình khóa tham số (36 ký tự 0–9/A–Z, 16 ký tự thực nghiệm, ROI, M1/M2/M3, $P mặc định)
-  lab_catalog.json             # Danh mục 18 mã mẫu phòng Lab/xưởng 4 ký tự cho Demo Mode
+  lab_catalog.json             # Danh mục 24 mã hóa chất/thiết bị/mẫu phòng Lab thực tế cho Demo Mode
 data/
   samples/                     # Bộ dữ liệu mẫu ẩn danh nhẹ (~140 KB, không ảnh/video/PII) để chạy tái lập ngay
     trajectories/              # 36 file JSON quỹ đạo chuẩn hóa ROI phủ đủ 0–9, A–Z (W01–W03)
@@ -76,7 +76,7 @@ python -m airwriting --camera-index 0 --config config/default_config.json
 
 Thanh công cụ trên cùng cho phép chuyển đổi nhanh giữa **3 chế độ làm việc** và tay thuận (**Phải / Trái**):
 
-1. **Demo Mode**: Hoán đổi nóng `M1 Dwell` / `M2 Cử chỉ` / `M3 Space`, mở bảng **Tinh chỉnh ngưỡng**, viết mã mẫu 4 ký tự để tra cứu trên `config/lab_catalog.json`, đối chiếu quỹ đạo ở ô **XAI**, và dùng các nút Dwell ảo góc trên (`Undo`, `Clear`, `Copy`).
+1. **Demo Mode**: Hoán đổi nóng `M1 Dwell` / `M2 Cử chỉ` / `M3 Space`, mở bảng **Tinh chỉnh ngưỡng**, viết mã hóa chất/mẫu/thiết bị để tra cứu trên `config/lab_catalog.json`, đối chiếu quỹ đạo ở ô **XAI**, và dùng các nút Dwell ảo ở vành đai ngoài (`Lùi nét`, `Xóa chữ`, `Xóa mã`, `Sao chép`).
    - Phím tắt: `Space` (giữ để viết ở M3), `Enter` (chốt ký tự ở M3), `1`/`2`/`3` (chọn nhanh ứng viên Top-3), `Ctrl+Z` (Undo 1 nét), `Esc` (Clear chữ), `Backspace` (xóa ký tự cuối), `Ctrl+Shift+C` (Copy chuỗi).
 2. **Thu thập dữ liệu (`Data Collector`)**: Ghi mẫu quỹ đạo JSON chuẩn hóa ROI theo mã người viết ẩn danh (`W01`, `W02`, ...) vào `data/raw/` (không lưu ảnh hay video).
 3. **Experiment Runner**: Chạy phiên thực nghiệm đối chứng theo mã người tham gia (`P01–P12`), tự động khóa cơ chế theo từng block và xuất CSV telemetry + phiếu hỏi.

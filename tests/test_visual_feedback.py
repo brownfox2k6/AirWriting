@@ -39,12 +39,12 @@ def test_every_interaction_state_has_unique_dual_coded_style() -> None:
 
 def test_spec_labels_and_progress_flags_match_issue_11() -> None:
     expected_labels = {
-        InteractionState.HOVER: "HOVER",
-        InteractionState.DWELL_START: "NẠP DWELL",
-        InteractionState.INKING: "ĐANG VIẾT",
+        InteractionState.HOVER: "DI CHUYỂN",
+        InteractionState.DWELL_START: "GIỮ VIẾT",
+        InteractionState.INKING: "VIẾT",
         InteractionState.DWELL_END: "NHẤC BÚT",
-        InteractionState.WAITING_NEXT_STROKE: "CHỜ NÉT TIẾP",
-        InteractionState.COMMIT_HOLD: "GIỮ ĐỂ CHỐT",
+        InteractionState.WAITING_NEXT_STROKE: "CHỜ NÉT",
+        InteractionState.COMMIT_HOLD: "CHỐT",
         InteractionState.COMMITTED: "ĐÃ CHỐT",
     }
     for state, label in expected_labels.items():

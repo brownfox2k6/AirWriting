@@ -34,13 +34,13 @@ def test_default_dwell_buttons_define_undo_backspace_clear_all_in_top_strip() ->
         DwellButtonId.BACKSPACE,
         DwellButtonId.CLEAR_ALL,
     ]
-    assert buttons[0].label == "Undo 1 nét"
-    assert buttons[1].label == "Xóa ký tự"
-    assert buttons[2].label == "Xóa mã"
-    # All sit cleanly in the top strip (above y=0.16) and do not overlap horizontally
+    assert buttons[0].label == "↶ Lùi nét"
+    assert buttons[1].label == "⌫ Xóa chữ"
+    assert buttons[2].label == "✕ Xóa mã"
+    # All sit cleanly in the top outer belt (above ROI y=0.15) and do not overlap horizontally
     for idx, btn in enumerate(buttons):
-        assert 0.0 <= btn.x_min < btn.x_max <= 1.0
-        assert 0.0 <= btn.y_min < btn.y_max <= 0.16
+        assert 0.15 <= btn.x_min < btn.x_max <= 0.85
+        assert 0.0 <= btn.y_min < btn.y_max <= 0.14
         if idx > 0:
             assert buttons[idx - 1].x_max < btn.x_min
 
@@ -262,3 +262,14 @@ def test_risk_tiered_per_button_dwell_durations_require_longer_hold_for_clear_al
         DwellButtonController(per_button_durations={DwellButtonId.CLEAR_ALL: -0.5})
     with pytest.raises(ValueError):
         DwellButtonController(per_button_durations={DwellButtonId.CLEAR_ALL: True})
+
+
+def test_dwell_controller_supports_dynamic_button_label_and_idle_state() -> None:
+    controller = DwellButtonController(dwell_duration_s=0.5)
+    controller.set_button_label(DwellButtonId.UNDO, "↶ Khôi phục")
+    with pytest.raises(KeyError):
+        controller.set_button_label("missing_id", "X")
+    idle = controller.current_idle_state()
+    assert idle.hovered_id is None
+    assert idle.progress == 0.0
+    assert idle.regions[0].label == "↶ Khôi phục"

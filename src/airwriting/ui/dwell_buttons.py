@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 _FLOAT_EPSILON = 1e-9
@@ -66,30 +66,30 @@ class DwellButtonRegion:
 
 
 def default_dwell_buttons() -> tuple[DwellButtonRegion, ...]:
-    """Return the default 3 top-edge Demo Mode dwell buttons (Undo, Backspace, Clear All)."""
+    """Return the default 3 top outer-belt Demo Mode dwell buttons (Undo, Backspace, Clear All)."""
     return (
         DwellButtonRegion(
             button_id=DwellButtonId.UNDO,
-            label="Undo 1 nét",
-            x_min=0.04,
+            label="↶ Lùi nét",
+            x_min=0.15,
             y_min=0.02,
-            x_max=0.32,
+            x_max=0.37,
             y_max=0.13,
         ),
         DwellButtonRegion(
             button_id=DwellButtonId.BACKSPACE,
-            label="Xóa ký tự",
-            x_min=0.36,
+            label="⌫ Xóa chữ",
+            x_min=0.39,
             y_min=0.02,
-            x_max=0.64,
+            x_max=0.61,
             y_max=0.13,
         ),
         DwellButtonRegion(
             button_id=DwellButtonId.CLEAR_ALL,
-            label="Xóa mã",
-            x_min=0.68,
+            label="✕ Xóa mã",
+            x_min=0.63,
             y_min=0.02,
-            x_max=0.96,
+            x_max=0.85,
             y_max=0.13,
         ),
     )
@@ -225,6 +225,27 @@ class DwellButtonController:
         self._latched_id = None
         self._last_triggered_at = None
 
+    def set_button_label(self, button_id: str, label: str) -> None:
+        """Update the display label for ``button_id`` while preserving its bounds and timer."""
+        cleaned = label.strip()
+        if not cleaned:
+            raise ValueError("label must be a non-empty string")
+        updated: list[DwellButtonRegion] = []
+        found = False
+        for region in self._regions:
+            if region.button_id == button_id:
+                updated.append(replace(region, label=cleaned))
+                found = True
+            else:
+                updated.append(region)
+        if not found:
+            raise KeyError(f"Unknown dwell button_id: {button_id!r}")
+        self._regions = tuple(updated)
+
+    def current_idle_state(self) -> DwellButtonState:
+        """Return an idle snapshot reflecting the current button regions and labels."""
+        return self._state(suppress_ink=False)
+
     def _in_cooldown(self, timestamp_s: float) -> bool:
         return (
             self._cooldown_s > 0.0
@@ -354,9 +375,9 @@ class OutputTextBuffer:
 
 
 TOP3_DWELL_SLOTS: tuple[tuple[str, float, float], ...] = (
-    ("top1", 0.04, 0.32),
-    ("top2", 0.36, 0.64),
-    ("top3", 0.68, 0.96),
+    ("top1", 0.15, 0.37),
+    ("top2", 0.39, 0.61),
+    ("top3", 0.63, 0.85),
 )
 TOP3_DWELL_Y_MIN = 0.87
 TOP3_DWELL_Y_MAX = 0.98
@@ -440,7 +461,7 @@ class Top3DwellController:
             regions.append(
                 DwellButtonRegion(
                     button_id=slot_id,
-                    label=f"{idx + 1}: {label} ({confidence:.0f}%)",
+                    label=f"{label} · {confidence:.0f}%",
                     x_min=x_min,
                     y_min=TOP3_DWELL_Y_MIN,
                     x_max=x_max,

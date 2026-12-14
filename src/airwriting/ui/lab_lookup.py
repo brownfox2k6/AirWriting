@@ -15,7 +15,6 @@ from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QFrame,
     QGroupBox,
-    QHBoxLayout,
     QLabel,
     QPushButton,
     QVBoxLayout,
@@ -31,25 +30,30 @@ from airwriting.ui.dwell_buttons import (
 DEFAULT_LAB_CATALOG_PATH: Final[Path] = (
     Path(__file__).resolve().parents[3] / "config" / "lab_catalog.json"
 )
-_CODE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9A-Z]{4}\Z")
+_CODE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9A-Z]{2,12}\Z")
 _REQUIRED_RECORD_KEYS: Final[frozenset[str]] = frozenset(
     {"code", "name", "category", "location", "safety_note"}
 )
 
-LAB_DWELL_X_MIN: Final[float] = 0.78
-LAB_DWELL_X_MAX: Final[float] = 0.98
-LAB_DWELL_ZONE_X_MIN: Final[float] = 0.76
-LAB_DWELL_LEFT_X_MIN: Final[float] = 0.02
-LAB_DWELL_LEFT_X_MAX: Final[float] = 0.22
-LAB_DWELL_LEFT_ZONE_X_MAX: Final[float] = 0.24
+LAB_DWELL_X_MIN: Final[float] = 0.86
+LAB_DWELL_X_MAX: Final[float] = 0.99
+LAB_DWELL_ZONE_X_MIN: Final[float] = 0.85
+LAB_DWELL_LEFT_X_MIN: Final[float] = 0.01
+LAB_DWELL_LEFT_X_MAX: Final[float] = 0.14
+LAB_DWELL_LEFT_ZONE_X_MAX: Final[float] = 0.15
 LAB_AUTOCOMPLETE_SLOTS: Final[tuple[tuple[str, float, float], ...]] = (
-    ("lab_sug_0", 0.18, 0.36),
-    ("lab_sug_1", 0.40, 0.58),
-    ("lab_sug_2", 0.62, 0.80),
+    ("lab_sug_0", 0.16, 0.32),
+    ("lab_sug_1", 0.35, 0.51),
+    ("lab_sug_2", 0.54, 0.70),
 )
+LAB_COPY_BUTTON_ID: Final[str] = "lab_copy"
+LAB_COPY_Y_MIN: Final[float] = 0.73
+LAB_COPY_Y_MAX: Final[float] = 0.84
+LAB_ACTION_COPY_Y_MIN: Final[float] = 0.34
+LAB_ACTION_COPY_Y_MAX: Final[float] = 0.52
 LAB_NEW_LOOKUP_BUTTON_ID: Final[str] = "lab_new_lookup"
-LAB_NEW_LOOKUP_Y_MIN: Final[float] = 0.62
-LAB_NEW_LOOKUP_Y_MAX: Final[float] = 0.80
+LAB_NEW_LOOKUP_Y_MIN: Final[float] = 0.58
+LAB_NEW_LOOKUP_Y_MAX: Final[float] = 0.76
 
 
 def _is_finite_number(value: float) -> bool:
@@ -71,7 +75,7 @@ def _require_non_empty_str(value: Any, name: str) -> str:
 
 @dataclass(frozen=True)
 class LabSampleRecord:
-    """Immutable metadata record for one 4-character lab/workshop sample code."""
+    """Immutable metadata record for one lab/workshop catalog code (2–12 [0-9A-Z] chars)."""
 
     code: str
     name: str
@@ -82,7 +86,7 @@ class LabSampleRecord:
     def __post_init__(self) -> None:
         if not isinstance(self.code, str) or _CODE_PATTERN.match(self.code) is None:
             raise ValueError(
-                f"Lab sample code must be exactly 4 uppercase [0-9A-Z] chars, got {self.code!r}"
+                f"Lab sample code must be 2-12 uppercase [0-9A-Z] chars, got {self.code!r}"
             )
         object.__setattr__(self, "name", _require_non_empty_str(self.name, "name"))
         object.__setattr__(self, "category", _require_non_empty_str(self.category, "category"))
@@ -95,7 +99,7 @@ class LabSampleRecord:
 
 
 class LabCatalog:
-    """Validated in-memory catalog supporting prefix autocomplete and exact 4-char lookup."""
+    """Validated in-memory catalog supporting prefix autocomplete and exact code lookup."""
 
     def __init__(self, records: Sequence[LabSampleRecord]) -> None:
         if not records:
@@ -166,7 +170,7 @@ class LabCatalog:
         return code.strip().upper() in self._by_code
 
     def suggest_by_prefix(self, prefix: str, limit: int = 3) -> list[LabSampleRecord]:
-        """Return up to ``limit`` catalog records whose 4-char code starts with ``prefix``."""
+        """Return up to ``limit`` catalog records whose code starts with ``prefix``."""
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
             raise ValueError(f"limit must be a non-negative integer, got {limit!r}")
         if not isinstance(prefix, str):
@@ -178,29 +182,31 @@ class LabCatalog:
         return matches[:limit]
 
     def lookup_exact(self, code: str) -> LabSampleRecord | None:
-        """Return the matching ``LabSampleRecord`` for an exact 4-char ``code``, else ``None``."""
+        """Return the matching ``LabSampleRecord`` for an exact ``code``, else ``None``."""
         if not isinstance(code, str):
             return None
         normalized = code.strip().upper()
-        if len(normalized) != 4:
+        if not normalized:
             return None
         return self._by_code.get(normalized)
 
 
 @dataclass(frozen=True)
 class LabLookupDwellState:
-    """Immutable per-frame touchless Dwell state for right-edge Lab Autocomplete / New Lookup."""
+    """Immutable per-frame touchless Dwell state for outer-edge Lab Autocomplete / Actions."""
 
     button_state: DwellButtonState | None
     suggestions: tuple[LabSampleRecord, ...] = ()
     has_new_lookup_button: bool = False
+    has_copy_button: bool = False
     triggered_code: str | None = None
     triggered_new_lookup: bool = False
+    triggered_copy: bool = False
     suppress_ink: bool = False
 
 
 class LabLookupDwellController:
-    """Touchless right-edge Dwell (~0.5s) controller for Lab Autocomplete & 'Tra mã mới'."""
+    """Touchless outer-edge Dwell (~0.5s) controller for Lab Autocomplete, Copy & New Lookup."""
 
     def __init__(
         self,
@@ -220,6 +226,8 @@ class LabLookupDwellController:
         self._dock_side: Literal["right", "left"] = dock_side
         self._suggestions: tuple[LabSampleRecord, ...] = ()
         self._has_new_lookup_button: bool = False
+        self._has_copy_button: bool = False
+        self._include_copy_with_suggestions: bool = False
         self._controller: DwellButtonController | None = None
         self._id_to_code: dict[str, str] = {}
         self._zone_y_min: float = 0.0
@@ -252,9 +260,15 @@ class LabLookupDwellController:
             return self.current_idle_state()
         self._dock_side = dock_side
         if self._suggestions:
-            return self.set_suggestions(self._suggestions)
-        if self._has_new_lookup_button:
-            return self.set_new_lookup_only()
+            return self.set_suggestions(
+                self._suggestions,
+                include_copy=self._include_copy_with_suggestions,
+            )
+        if self._has_copy_button or self._has_new_lookup_button:
+            return self.set_action_buttons(
+                show_copy=self._has_copy_button,
+                show_new_lookup=self._has_new_lookup_button,
+            )
         self._post_trigger_suppress_region = None
         return self.current_idle_state()
 
@@ -277,11 +291,20 @@ class LabLookupDwellController:
         return self._has_new_lookup_button
 
     @property
+    def has_copy_button(self) -> bool:
+        return self._has_copy_button
+
+    @property
     def dwell_duration_s(self) -> float:
         return self._dwell_duration_s
 
-    def set_suggestions(self, suggestions: Sequence[LabSampleRecord]) -> LabLookupDwellState:
-        """Activate up to 3 touchless Autocomplete Dwell cards along the active dock edge."""
+    def set_suggestions(
+        self,
+        suggestions: Sequence[LabSampleRecord],
+        *,
+        include_copy: bool = False,
+    ) -> LabLookupDwellState:
+        """Activate up to 3 touchless Autocomplete Dwell cards (and optional Copy) at outer edge."""
         trimmed = tuple(suggestions)[: len(LAB_AUTOCOMPLETE_SLOTS)]
         if not trimmed:
             return self.clear()
@@ -303,8 +326,22 @@ class LabLookupDwellController:
             )
             id_to_code[slot_id] = record.code
 
+        if include_copy:
+            regions.append(
+                DwellButtonRegion(
+                    button_id=LAB_COPY_BUTTON_ID,
+                    label="📋 Sao chép",
+                    x_min=x_min,
+                    y_min=LAB_COPY_Y_MIN,
+                    x_max=x_max,
+                    y_max=LAB_COPY_Y_MAX,
+                )
+            )
+
         self._suggestions = trimmed
         self._has_new_lookup_button = False
+        self._has_copy_button = bool(include_copy)
+        self._include_copy_with_suggestions = bool(include_copy)
         self._id_to_code = id_to_code
         self._zone_y_min = max(0.0, min(r.y_min for r in regions) - 0.02)
         self._zone_y_max = min(1.0, max(r.y_max for r in regions) + 0.02)
@@ -321,43 +358,74 @@ class LabLookupDwellController:
         self._await_exit_before_arm = False
         return self.current_idle_state()
 
-    def set_new_lookup_only(self) -> LabLookupDwellState:
-        """Activate the single touchless 'Tra mã mới' Dwell button after a 4-char lookup."""
+    def set_action_buttons(
+        self,
+        *,
+        show_copy: bool = True,
+        show_new_lookup: bool = True,
+    ) -> LabLookupDwellState:
+        """Activate outer-edge Copy and/or 'Tra mới' Dwell buttons."""
+        if not show_copy and not show_new_lookup:
+            return self.clear()
         x_min, x_max, _, _ = self._horizontal_bounds()
-        region = DwellButtonRegion(
-            button_id=LAB_NEW_LOOKUP_BUTTON_ID,
-            label="Tra mã mới",
-            x_min=x_min,
-            y_min=LAB_NEW_LOOKUP_Y_MIN,
-            x_max=x_max,
-            y_max=LAB_NEW_LOOKUP_Y_MAX,
-        )
+        regions: list[DwellButtonRegion] = []
+        if show_copy:
+            regions.append(
+                DwellButtonRegion(
+                    button_id=LAB_COPY_BUTTON_ID,
+                    label="📋 Sao chép",
+                    x_min=x_min,
+                    y_min=LAB_ACTION_COPY_Y_MIN,
+                    x_max=x_max,
+                    y_max=LAB_ACTION_COPY_Y_MAX,
+                )
+            )
+        if show_new_lookup:
+            regions.append(
+                DwellButtonRegion(
+                    button_id=LAB_NEW_LOOKUP_BUTTON_ID,
+                    label="↻ Tra mới",
+                    x_min=x_min,
+                    y_min=LAB_NEW_LOOKUP_Y_MIN,
+                    x_max=x_max,
+                    y_max=LAB_NEW_LOOKUP_Y_MAX,
+                )
+            )
+
         self._suggestions = ()
-        self._has_new_lookup_button = True
+        self._has_copy_button = bool(show_copy)
+        self._has_new_lookup_button = bool(show_new_lookup)
+        self._include_copy_with_suggestions = False
         self._id_to_code = {}
-        self._zone_y_min = max(0.0, region.y_min - 0.02)
-        self._zone_y_max = min(1.0, region.y_max + 0.02)
+        self._zone_y_min = max(0.0, min(r.y_min for r in regions) - 0.02)
+        self._zone_y_max = min(1.0, max(r.y_max for r in regions) + 0.02)
         self._controller = DwellButtonController(
-            (region,),
+            tuple(regions),
             dwell_duration_s=self._dwell_duration_s,
             cooldown_s=self._cooldown_s,
             button_zone_y_min=self._zone_y_min,
             button_zone_y_max=self._zone_y_max,
         )
         self._post_trigger_suppress_region = self._last_trigger_region
-        self._await_exit_before_arm = self._last_trigger_point is not None and region.contains(
-            self._last_trigger_point[0],
-            self._last_trigger_point[1],
+        self._await_exit_before_arm = self._last_trigger_point is not None and any(
+            region.contains(self._last_trigger_point[0], self._last_trigger_point[1])
+            for region in regions
         )
         self._last_trigger_point = None
         self._last_trigger_region = None
         return self.current_idle_state()
 
+    def set_new_lookup_only(self) -> LabLookupDwellState:
+        """Activate the single touchless 'Tra mới' Dwell button after a lookup."""
+        return self.set_action_buttons(show_copy=False, show_new_lookup=True)
+
     def clear(self, *, preserve_post_trigger_guard: bool = False) -> LabLookupDwellState:
-        """Disable all Lab Lookup Dwell cards so the right ROI edge no longer suppresses ink."""
+        """Disable all Lab Lookup Dwell cards so the side edge no longer suppresses ink."""
         kept_guard = self._last_trigger_region if preserve_post_trigger_guard else None
         self._suggestions = ()
         self._has_new_lookup_button = False
+        self._has_copy_button = False
+        self._include_copy_with_suggestions = False
         self._controller = None
         self._id_to_code = {}
         self._zone_y_min = 0.0
@@ -376,6 +444,7 @@ class LabLookupDwellController:
             button_state=DwellButtonState(regions=self._controller.regions),
             suggestions=self._suggestions,
             has_new_lookup_button=self._has_new_lookup_button,
+            has_copy_button=self._has_copy_button,
             suppress_ink=False,
         )
 
@@ -436,6 +505,7 @@ class LabLookupDwellController:
                     ),
                     suggestions=self._suggestions,
                     has_new_lookup_button=self._has_new_lookup_button,
+                    has_copy_button=self._has_copy_button,
                     suppress_ink=True,
                 )
             self._await_exit_before_arm = False
@@ -452,6 +522,7 @@ class LabLookupDwellController:
 
         triggered_code: str | None = None
         triggered_new_lookup = False
+        triggered_copy = False
         if raw_state.triggered_id is not None:
             self._last_trigger_point = point
             self._last_trigger_region = next(
@@ -460,6 +531,8 @@ class LabLookupDwellController:
             )
             if raw_state.triggered_id == LAB_NEW_LOOKUP_BUTTON_ID:
                 triggered_new_lookup = True
+            elif raw_state.triggered_id == LAB_COPY_BUTTON_ID:
+                triggered_copy = True
             else:
                 triggered_code = self._id_to_code.get(raw_state.triggered_id)
 
@@ -467,14 +540,16 @@ class LabLookupDwellController:
             button_state=scoped_button_state,
             suggestions=self._suggestions,
             has_new_lookup_button=self._has_new_lookup_button,
+            has_copy_button=self._has_copy_button,
             triggered_code=triggered_code,
             triggered_new_lookup=triggered_new_lookup,
+            triggered_copy=triggered_copy,
             suppress_ink=in_right_zone,
         )
 
 
 class LabLookupPanel(QWidget):
-    """Demo Mode panel for 4-char lab sample lookup, prefix Autocomplete, and result details."""
+    """Demo Mode panel for flexible-length lab sample lookup, autocomplete, and safety card."""
 
     suggestion_selected = pyqtSignal(str, arguments=["code"])
     new_lookup_requested = pyqtSignal(arguments=[])
@@ -496,37 +571,50 @@ class LabLookupPanel(QWidget):
         self._hovered_button_id: str | None = None
         self._dwell_progress: float = 0.0
 
-        slot_font = QFont()
-        slot_font.setPointSize(16)
-        slot_font.setBold(True)
-        slots: list[QLabel] = []
-        for _ in range(4):
-            slot = QLabel("_", parent=self)
-            slot.setFont(slot_font)
-            slot.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            slot.setMinimumSize(38, 42)
-            slots.append(slot)
-        self._code_slots: tuple[QLabel, QLabel, QLabel, QLabel] = (
-            slots[0],
-            slots[1],
-            slots[2],
-            slots[3],
-        )
+        query_font = QFont()
+        query_font.setPointSize(24)
+        query_font.setBold(True)
+        self.query_display_label = QLabel("Viết trong khung...", parent=self)
+        self.query_display_label.setFont(query_font)
+        self.query_display_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.query_display_label.setWordWrap(True)
+        self.query_display_label.setMinimumHeight(56)
 
         self.status_label = QLabel(
-            "Viết mã 4 ký tự (0-9, A-Z) trong khung ROI để tra cứu.",
+            "Đưa tay vào khung để viết",
             parent=self,
         )
         self.status_label.setWordWrap(True)
+        self.status_label.setStyleSheet("color: #94a3b8; font-size: 12px;")
+
+        preview_labels: list[QLabel] = []
+        preview_font = QFont()
+        preview_font.setPointSize(11)
+        preview_font.setBold(True)
+        for _ in range(len(LAB_AUTOCOMPLETE_SLOTS)):
+            lbl = QLabel("", parent=self)
+            lbl.setFont(preview_font)
+            lbl.setWordWrap(True)
+            lbl.setStyleSheet(
+                "background-color: #1e293b; color: #e2e8f0; "
+                "border: 1px solid #334155; border-radius: 6px; padding: 6px 8px;"
+            )
+            lbl.setVisible(False)
+            preview_labels.append(lbl)
+        self._suggestion_preview_labels: tuple[QLabel, QLabel, QLabel] = (
+            preview_labels[0],
+            preview_labels[1],
+            preview_labels[2],
+        )
 
         suggestion_buttons: list[QPushButton] = []
         sug_font = QFont()
-        sug_font.setPointSize(9)
+        sug_font.setPointSize(10)
         sug_font.setBold(True)
         for idx in range(len(LAB_AUTOCOMPLETE_SLOTS)):
             btn = QPushButton("", parent=self)
             btn.setFont(sug_font)
-            btn.setMinimumHeight(34)
+            btn.setMinimumHeight(36)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setVisible(False)
             btn.clicked.connect(lambda _checked=False, i=idx: self.select_suggestion_index(i))
@@ -540,20 +628,20 @@ class LabLookupPanel(QWidget):
         self.result_card = QFrame(parent=self)
         self.result_card.setFrameShape(QFrame.Shape.StyledPanel)
         self.result_card.setStyleSheet(
-            "QFrame { background-color: #064e3b; border: 2px solid #10b981; "
-            "border-radius: 6px; padding: 6px; } "
+            "QFrame { background-color: #064e3b; border: 2px solid #10d692; "
+            "border-radius: 8px; padding: 8px; } "
             "QLabel { color: #ecfdf5; background: transparent; border: none; }"
         )
         self.result_card.setVisible(False)
 
         code_font = QFont()
-        code_font.setPointSize(11)
+        code_font.setPointSize(13)
         code_font.setBold(True)
         self.result_code_label = QLabel("", parent=self.result_card)
         self.result_code_label.setFont(code_font)
 
         name_font = QFont()
-        name_font.setPointSize(10)
+        name_font.setPointSize(14)
         name_font.setBold(True)
         self.result_name_label = QLabel("", parent=self.result_card)
         self.result_name_label.setFont(name_font)
@@ -561,21 +649,24 @@ class LabLookupPanel(QWidget):
 
         self.result_category_label = QLabel("", parent=self.result_card)
         self.result_category_label.setWordWrap(True)
+        self.result_category_label.setStyleSheet("color: #a7f3d0; font-size: 12px;")
 
         self.result_location_label = QLabel("", parent=self.result_card)
         self.result_location_label.setWordWrap(True)
-        self.result_location_label.setStyleSheet("color: #6ee7b7; font-weight: bold;")
+        self.result_location_label.setStyleSheet(
+            "color: #6ee7b7; font-size: 13px; font-weight: bold;"
+        )
 
         self.result_safety_label = QLabel("", parent=self.result_card)
         self.result_safety_label.setWordWrap(True)
         self.result_safety_label.setStyleSheet(
             "background-color: #451a03; color: #fde68a; border: 1px solid #f59e0b; "
-            "border-radius: 4px; padding: 4px 6px;"
+            "border-radius: 6px; padding: 6px 8px; font-size: 12px;"
         )
 
         result_layout = QVBoxLayout(self.result_card)
         result_layout.setContentsMargins(6, 6, 6, 6)
-        result_layout.setSpacing(4)
+        result_layout.setSpacing(6)
         result_layout.addWidget(self.result_code_label)
         result_layout.addWidget(self.result_name_label)
         result_layout.addWidget(self.result_category_label)
@@ -585,12 +676,12 @@ class LabLookupPanel(QWidget):
         self.not_found_label = QLabel("", parent=self)
         self.not_found_label.setWordWrap(True)
         self.not_found_label.setStyleSheet(
-            "background-color: #450a0a; color: #fecaca; border: 1px solid #ef4444; "
-            "border-radius: 6px; padding: 6px; font-weight: bold;"
+            "background-color: #1e293b; color: #cbd5e1; border: 1px solid #475569; "
+            "border-radius: 6px; padding: 8px; font-size: 12px;"
         )
         self.not_found_label.setVisible(False)
 
-        self.new_lookup_button = QPushButton("Tra mã mới", parent=self)
+        self.new_lookup_button = QPushButton("↻ Tra mới", parent=self)
         self.new_lookup_button.setMinimumHeight(34)
         self.new_lookup_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_lookup_button.setVisible(False)
@@ -601,20 +692,18 @@ class LabLookupPanel(QWidget):
     def _build_layout(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(6)
+        root.setSpacing(8)
 
-        group = QGroupBox("Tra cứu mã mẫu phòng Lab", parent=self)
+        group = QGroupBox("Tra cứu mẫu phòng Lab", parent=self)
         layout = QVBoxLayout(group)
-        layout.setSpacing(6)
+        layout.setSpacing(8)
 
-        slots_row = QHBoxLayout()
-        slots_row.setSpacing(6)
-        for slot in self._code_slots:
-            slots_row.addWidget(slot)
-        layout.addLayout(slots_row)
-
+        layout.addWidget(self.query_display_label)
         layout.addWidget(self.status_label)
-        if not self._touchless_only:
+        if self._touchless_only:
+            for lbl in self._suggestion_preview_labels:
+                layout.addWidget(lbl)
+        else:
             for btn in self._suggestion_buttons:
                 layout.addWidget(btn)
         layout.addWidget(self.result_card)
@@ -622,12 +711,12 @@ class LabLookupPanel(QWidget):
         if not self._touchless_only:
             layout.addWidget(self.new_lookup_button)
         root.addWidget(group)
-        self._refresh_code_slots("")
+        self._refresh_query_display("")
 
     @property
-    def code_slot_labels(self) -> tuple[QLabel, QLabel, QLabel, QLabel]:
-        """Four read-only slot labels rendering the active 4-char lab sample code."""
-        return self._code_slots
+    def suggestion_preview_labels(self) -> tuple[QLabel, QLabel, QLabel]:
+        """Read-only prefix suggestion labels shown in touchless Kiosk mode."""
+        return self._suggestion_preview_labels
 
     @property
     def touchless_only(self) -> bool:
@@ -657,92 +746,108 @@ class LabLookupPanel(QWidget):
     def suggestion_buttons(self) -> tuple[QPushButton, QPushButton, QPushButton]:
         return self._suggestion_buttons
 
-    def _refresh_code_slots(self, cleaned: str) -> None:
-        chars = cleaned[:4]
-        for idx, slot in enumerate(self._code_slots):
-            if idx < len(chars):
-                slot_text, fg_color, border = chars[idx], "#38bdf8", "2px solid #38bdf8"
-            elif idx == len(chars):
-                slot_text, fg_color, border = "_", "#cbd5e1", "2px dashed #f59e0b"
-            else:
-                slot_text, fg_color, border = "_", "#64748b", "1px solid #334155"
-            slot.setText(slot_text)
-            slot.setStyleSheet(
-                f"background-color: #0f172a; color: {fg_color}; "
-                f"border: {border}; border-radius: 6px; padding: 2px;"
+    def _refresh_query_display(
+        self,
+        cleaned: str,
+        *,
+        state: Literal["idle", "typing", "matched", "free"] = "idle",
+    ) -> None:
+        if not cleaned:
+            self.query_display_label.setText("Viết trong khung...")
+            self.query_display_label.setStyleSheet(
+                "background-color: #0f172a; color: #64748b; "
+                "border: 1px dashed #334155; border-radius: 8px; "
+                "padding: 10px 8px; font-size: 16px; font-weight: 600;"
             )
+            return
+
+        border_map = {
+            "idle": "#334155",
+            "typing": "#38bdf8",
+            "matched": "#10d692",
+            "free": "#64748b",
+        }
+        fg_map = {
+            "idle": "#94a3b8",
+            "typing": "#f8fafc",
+            "matched": "#6ee7b7",
+            "free": "#f8fafc",
+        }
+        font_size = 24 if len(cleaned) <= 6 else (20 if len(cleaned) <= 10 else 16)
+        self.query_display_label.setText(cleaned)
+        self.query_display_label.setStyleSheet(
+            f"background-color: #0f172a; color: {fg_map[state]}; "
+            f"border: 2px solid {border_map[state]}; border-radius: 8px; "
+            f"padding: 8px 10px; font-size: {font_size}px; font-weight: bold; "
+            "letter-spacing: 3px;"
+        )
 
     def set_query(self, query: str) -> LabSampleRecord | None:
-        """Sync panel state to the current Demo Mode output text buffer."""
+        """Sync panel state to the current Demo Mode output text buffer (flexible length)."""
         cleaned = query.strip().upper()
         self._current_query = cleaned
         self._hovered_button_id = None
         self._dwell_progress = 0.0
-        self._refresh_code_slots(cleaned)
 
         if not cleaned:
             self._suggestions = ()
             self._matched_record = None
             self._is_not_found = False
-            self.status_label.setText("Viết mã 4 ký tự (0-9, A-Z) trong khung ROI để tra cứu.")
+            self._refresh_query_display("", state="idle")
+            self.status_label.setText("Đưa tay vào khung để viết")
+            self.status_label.setVisible(True)
             self.result_card.setVisible(False)
             self.not_found_label.setVisible(False)
             self.new_lookup_button.setVisible(False)
             self._refresh_buttons()
             return None
 
-        if len(cleaned) < 4:
-            self._suggestions = tuple(self._catalog.suggest_by_prefix(cleaned, limit=3))
-            self._matched_record = None
-            self._is_not_found = False
-            self.result_card.setVisible(False)
-            self.not_found_label.setVisible(False)
-            self.new_lookup_button.setVisible(False)
-            if self._suggestions:
-                if self._touchless_only:
-                    self.status_label.setText(
-                        f"Tiền tố '{cleaned}': giữ tay 0.5s vào gợi ý ở mép phải camera."
-                    )
-                else:
-                    self.status_label.setText(
-                        f"Gợi ý khớp tiền tố '{cleaned}' (Dwell 0.5s ở mép phải hoặc click):"
-                    )
-            else:
-                self.status_label.setText(
-                    f"Chưa có mã khớp '{cleaned}' — viết tiếp hoặc giữ 'Xóa ký tự'."
-                )
-            self._refresh_buttons()
-            return None
-
-        # Full 4+ characters: evaluate exact catalog match.
-        self._suggestions = ()
         record = self._catalog.lookup_exact(cleaned)
         if record is not None:
+            self._suggestions = ()
             self._matched_record = record
             self._is_not_found = False
-            self.status_label.setText(f"Đã tra cứu xong mã {record.code}:")
-            self.result_code_label.setText(f"Mã mẫu: {record.code}")
-            self.result_name_label.setText(f"Tên mẫu: {record.name}")
-            self.result_category_label.setText(f"Phân loại: {record.category}")
-            self.result_location_label.setText(f"Vị trí tủ/kệ: {record.location}")
-            self.result_safety_label.setText(f"Lưu ý an toàn: {record.safety_note}")
+            self._refresh_query_display(cleaned, state="matched")
+            self.status_label.setVisible(False)
+            self.result_code_label.setText(f"✓ {record.code}")
+            self.result_name_label.setText(record.name)
+            self.result_category_label.setText(record.category)
+            self.result_location_label.setText(f"📍 {record.location}")
+            self.result_safety_label.setText(f"⚠ {record.safety_note}")
             self.result_card.setVisible(True)
             self.not_found_label.setVisible(False)
             self.new_lookup_button.setVisible(not self._touchless_only)
-        else:
-            self._matched_record = None
-            self._is_not_found = True
-            self.status_label.setText(f"Mã đã nhập: {cleaned}")
-            self.not_found_label.setText(
-                f"Không tìm thấy mã trong danh mục ({cleaned}). "
-                "Chọn Top-2/Top-3 ở đáy camera, 'Xóa ký tự' hoặc 'Tra mã mới'."
-            )
-            self.result_card.setVisible(False)
-            self.not_found_label.setVisible(True)
-            self.new_lookup_button.setVisible(not self._touchless_only)
+            self._refresh_buttons()
+            return record
 
+        suggestions = tuple(self._catalog.suggest_by_prefix(cleaned, limit=3))
+        if suggestions:
+            self._suggestions = suggestions
+            self._matched_record = None
+            self._is_not_found = False
+            self._refresh_query_display(cleaned, state="typing")
+            self.status_label.setText("Gợi ý mã khớp (chọn ở vành đai bên):")
+            self.status_label.setVisible(True)
+            self.result_card.setVisible(False)
+            self.not_found_label.setVisible(False)
+            self.new_lookup_button.setVisible(False)
+            self._refresh_buttons()
+            return None
+
+        # Non-matching text (unknown code or free-form multi-char writing)
+        self._suggestions = ()
+        self._matched_record = None
+        self._is_not_found = True
+        self._refresh_query_display(cleaned, state="free")
+        self.status_label.setVisible(False)
+        self.result_card.setVisible(False)
+        self.not_found_label.setText(
+            f"Viết tự do · Không có trong danh mục ({len(self._catalog)} mã Lab)"
+        )
+        self.not_found_label.setVisible(True)
+        self.new_lookup_button.setVisible(not self._touchless_only)
         self._refresh_buttons()
-        return self._matched_record
+        return None
 
     def select_suggestion_index(self, index: int) -> LabSampleRecord | None:
         """Emit ``suggestion_selected`` for suggestion slot ``index`` (0..2)."""
@@ -753,7 +858,7 @@ class LabLookupPanel(QWidget):
         return record
 
     def set_dwell_progress(self, hovered_button_id: str | None, progress: float) -> None:
-        """Mirror right-edge touchless Dwell progress onto the matching panel button."""
+        """Mirror outer-edge touchless Dwell progress onto the matching panel items."""
         clamped = min(1.0, max(0.0, progress))
         if (
             hovered_button_id == self._hovered_button_id
@@ -773,7 +878,31 @@ class LabLookupPanel(QWidget):
             for btn in self._suggestion_buttons:
                 btn.setVisible(False)
             self.new_lookup_button.setVisible(False)
+            for idx, lbl in enumerate(self._suggestion_preview_labels):
+                if idx < len(self._suggestions):
+                    rec = self._suggestions[idx]
+                    slot_id = LAB_AUTOCOMPLETE_SLOTS[idx][0]
+                    is_hovered = self._hovered_button_id == slot_id
+                    lbl.setText(f"{rec.code} — {rec.name}")
+                    lbl.setVisible(True)
+                    if is_hovered:
+                        lbl.setStyleSheet(
+                            "background-color: #1e3a5f; color: #f8fafc; "
+                            "border: 2px solid #f59e0b; border-radius: 6px; padding: 6px 8px;"
+                        )
+                    else:
+                        lbl.setStyleSheet(
+                            "background-color: #1e293b; color: #e2e8f0; "
+                            "border: 1px solid #38bdf8; border-radius: 6px; padding: 6px 8px;"
+                        )
+                else:
+                    lbl.setVisible(False)
+                    lbl.setText("")
             return
+
+        for lbl in self._suggestion_preview_labels:
+            lbl.setVisible(False)
+
         for idx, btn in enumerate(self._suggestion_buttons):
             if idx >= len(self._suggestions):
                 btn.setVisible(False)
@@ -803,7 +932,7 @@ class LabLookupPanel(QWidget):
         if not self.new_lookup_button.isHidden():
             is_nl_hovered = self._hovered_button_id == LAB_NEW_LOOKUP_BUTTON_ID
             suffix = f" · {self._dwell_progress * 100:.0f}%" if is_nl_hovered else ""
-            self.new_lookup_button.setText(f"Tra mã mới{suffix}")
+            self.new_lookup_button.setText(f"↻ Tra mới{suffix}")
             if is_nl_hovered:
                 self.new_lookup_button.setStyleSheet(
                     "background-color: #451a03; color: #fef3c7; "

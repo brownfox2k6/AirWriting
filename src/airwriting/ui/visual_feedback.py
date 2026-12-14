@@ -76,10 +76,10 @@ STATE_VISUAL_STYLES: Final[dict[InteractionState, CursorVisualStyle]] = {
     ),
     InteractionState.HOVER: CursorVisualStyle(
         state=InteractionState.HOVER,
-        color_rgb=(203, 213, 225),
+        color_rgb=(56, 189, 248),
         shape=CursorShape.HOLLOW_RING,
         pen_style=Qt.PenStyle.SolidLine,
-        label="HOVER",
+        label="DI CHUYỂN",
         show_progress=False,
         fill_alpha=36,
     ),
@@ -88,16 +88,16 @@ STATE_VISUAL_STYLES: Final[dict[InteractionState, CursorVisualStyle]] = {
         color_rgb=(245, 158, 11),
         shape=CursorShape.PROGRESS_RING_IN,
         pen_style=Qt.PenStyle.SolidLine,
-        label="NẠP DWELL",
+        label="GIỮ VIẾT",
         show_progress=True,
         fill_alpha=48,
     ),
     InteractionState.INKING: CursorVisualStyle(
         state=InteractionState.INKING,
-        color_rgb=(34, 197, 94),
+        color_rgb=(16, 214, 146),
         shape=CursorShape.FILLED_DOT_GLOW,
         pen_style=Qt.PenStyle.SolidLine,
-        label="ĐANG VIẾT",
+        label="VIẾT",
         show_progress=False,
         fill_alpha=225,
     ),
@@ -115,16 +115,16 @@ STATE_VISUAL_STYLES: Final[dict[InteractionState, CursorVisualStyle]] = {
         color_rgb=(250, 204, 21),
         shape=CursorShape.DASHED_RING_COUNTDOWN,
         pen_style=Qt.PenStyle.DashLine,
-        label="CHỜ NÉT TIẾP",
+        label="CHỜ NÉT",
         show_progress=True,
         fill_alpha=32,
     ),
     InteractionState.COMMIT_HOLD: CursorVisualStyle(
         state=InteractionState.COMMIT_HOLD,
-        color_rgb=(56, 189, 248),
+        color_rgb=(192, 132, 252),
         shape=CursorShape.DOUBLE_RING_PROGRESS,
         pen_style=Qt.PenStyle.SolidLine,
-        label="GIỮ ĐỂ CHỐT",
+        label="CHỐT",
         show_progress=True,
         fill_alpha=56,
     ),
@@ -371,25 +371,24 @@ def draw_dual_coded_cursor(
 
     # Dark-backed state text badge (never relies on color alone)
     badge_font = QFont()
-    badge_font.setPointSize(8)
+    badge_font.setPointSize(9)
     badge_font.setBold(True)
     painter.setFont(badge_font)
     text_width = painter.fontMetrics().horizontalAdvance(style.label)
-    badge_w = max(56, text_width + 14)
+    badge_w = max(56, text_width + 16)
     tag_rect = compute_cursor_badge_rect(
         cx,
         cy,
         badge_w,
-        20,
+        22,
         bounds=bounds,
         offset_x=22,
         prefer_left=prefer_left,
         avoid_rect=avoid_rect,
     )
-    painter.fillRect(tag_rect, QColor(*_BADGE_BG_RGBA))
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.setPen(QPen(accent, 1.0))
-    painter.drawRect(tag_rect)
+    painter.setBrush(QColor(*_BADGE_BG_RGBA))
+    painter.setPen(QPen(accent, 1.2))
+    painter.drawRoundedRect(tag_rect, 4, 4)
     painter.setPen(accent)
     painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, style.label)
     return tag_rect

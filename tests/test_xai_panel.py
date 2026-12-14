@@ -227,6 +227,16 @@ def test_xai_panel_offscreen_render_single_and_multi_stroke_and_reference_swap(
         panel.set_comparison(sample_degenerate, "1", confidence=75.0)
         img_dot = panel.render_canvas_image(size=180)
         assert _has_near_color(img_dot, STROKE_COLOR_PALETTE[0])
+
+        # Progressive disclosure starts collapsed and tracks user pinning
+        assert panel.is_expanded is False
+        assert panel.is_user_pinned is False
+        panel.toggle_button.click()
+        assert panel.is_expanded is True
+        assert panel.is_user_pinned is True
+        panel.set_expanded(False, user_action=True)
+        assert panel.is_expanded is False
+        assert panel.is_user_pinned is False
     finally:
         panel.close()
         qt_app.processEvents()

@@ -69,7 +69,7 @@ class TrajectoryPreviewWidget(QWidget):
             painter.drawText(
                 box,
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                "Viết ký tự rồi Commit để xem trước quỹ đạo",
+                "Viết ký tự rồi chốt để xem trước",
             )
             painter.end()
             return
@@ -159,7 +159,7 @@ class DataCollectorWidget(QWidget):
 
         # 4. Post-commit preview & Save / Retry buttons
         self.preview_widget = TrajectoryPreviewWidget(parent=self)
-        self.preview_info_label = QLabel("Chờ mẫu Commit để xem lại...", parent=self)
+        self.preview_info_label = QLabel("Chờ mẫu vừa viết...", parent=self)
         self.preview_info_label.setWordWrap(True)
 
         self.save_button = QPushButton("Lưu (Enter)", parent=self)
@@ -196,7 +196,7 @@ class DataCollectorWidget(QWidget):
         prompt_layout.addLayout(progress_row)
         prompt_layout.addWidget(self.progress_bar)
 
-        preview_group = QGroupBox("Xem lại quỹ đạo vừa Commit", parent=self)
+        preview_group = QGroupBox("Xem lại quỹ đạo vừa viết", parent=self)
         preview_layout = QVBoxLayout(preview_group)
         preview_layout.addWidget(self.preview_widget)
         preview_layout.addWidget(self.preview_info_label)

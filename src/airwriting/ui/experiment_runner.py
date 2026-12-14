@@ -29,6 +29,7 @@ from airwriting.experiment.runner_session import (
     RunnerState,
     RunnerViewState,
 )
+from airwriting.ui.camera_view import ExperimentTargetHud
 from airwriting.ui.questionnaire_forms import (
     BorgFormWidget,
     NasaTlxFormWidget,
@@ -45,16 +46,61 @@ def format_countdown_mmss(seconds: float) -> str:
 
 
 _FACILITATOR_IDLE_STYLE = (
-    "QFrame { background-color: #0f172a; border: 1px solid #334155; "
-    "border-radius: 4px; padding: 4px; } "
-    "QLabel { color: #94a3b8; font-size: 11px; }"
+    "QFrame { background-color: #0F172A; border: 1px solid #334155; "
+    "border-radius: 6px; padding: 4px; } "
+    "QLabel { color: #94A3B8; font-size: 11px; background: transparent; border: none; padding: 0; }"
 )
 _FACILITATOR_FLASH_STYLE = (
-    "QFrame { background-color: #0f2922; border: 1px solid #10b981; "
-    "border-radius: 4px; padding: 4px; } "
-    "QLabel { color: #6ee7b7; font-size: 11px; font-weight: bold; }"
+    "QFrame { background-color: #162032; border: 1px solid #475569; "
+    "border-radius: 6px; padding: 4px; } "
+    "QLabel { color: #CBD5E1; font-size: 11px; font-weight: 600; "
+    "background: transparent; border: none; padding: 0; }"
 )
 DEFAULT_EXPERIMENT_OUTPUT_DIR = Path("data") / "experiments"
+
+_PHASE_LABELS: dict[RunnerState, str] = {
+    RunnerState.SETUP: "Thiết lập",
+    RunnerState.PRE_BLOCK: "Trước block",
+    RunnerState.WARM_UP: "Làm quen",
+    RunnerState.FORMAL_CODES: "Ghi nhận chính thức",
+    RunnerState.POST_BLOCK: "Sau block",
+    RunnerState.REST_NEXT_BLOCK: "Nghỉ giữa block",
+    RunnerState.END_SESSION: "Đánh giá cuối phiên",
+    RunnerState.FINISHED: "Hoàn tất",
+}
+
+_MECHANISM_LABELS: dict[str, str] = {
+    "M1_DWELL": "M1 · Giữ chọn",
+    "M1": "M1 · Giữ chọn",
+    "M2_GESTURE": "M2 · Cử chỉ tay",
+    "M2": "M2 · Cử chỉ tay",
+    "M3_SPACEBAR": "M3 · Phím Space",
+    "M3": "M3 · Phím Space",
+}
+
+_MESSAGE_TRANSLATIONS: dict[str, str] = {
+    "Prepare the first mechanism block.": "Sẵn sàng cho block cơ chế đầu tiên.",
+    "Warm-up": "Giai đoạn làm quen (4 ký tự).",
+    "Maximum attempts reached.": "Đã hết số lần thử tối đa.",
+    "Rewrite the current character.": "Hãy viết lại ký tự hiện tại.",
+    "Correct": "Đúng! Chuyển ký tự tiếp theo.",
+    "Task Failed": "Chưa khớp ký tự mẫu.",
+    "Experiment complete.": "Hoàn tất toàn bộ thực nghiệm.",
+    "Rest before the next mechanism block.": "Nghỉ tay trước khi sang cơ chế tiếp theo.",
+    "Next mechanism block is ready.": "Block cơ chế tiếp theo đã sẵn sàng.",
+}
+
+
+def _format_runner_message(state: RunnerViewState) -> str:
+    msg = state.message.strip()
+    if not msg:
+        return " "
+    if msg in _MESSAGE_TRANSLATIONS:
+        return _MESSAGE_TRANSLATIONS[msg]
+    if msg.startswith("Incorrect: ") and "." in msg:
+        predicted = msg[len("Incorrect: ") :].split(".", 1)[0].strip()
+        return f"Chưa khớp (nhận thành '{predicted}'). Bấm R để viết lại."
+    return msg
 
 
 class _AdaptiveStackedLayout(QStackedLayout):
@@ -151,19 +197,19 @@ class ExperimentRunnerWidget(QWidget):
         self._expanded_phase: bool = False
 
         # Shared session status header
-        self.participant_input = QLineEdit("P00", self)
+        self.participant_input = QLineEdit("P01", self)
         self.participant_input.setObjectName("experimentParticipantId")
         self.participant_input.setMinimumWidth(0)
-        self.participant_label = QLabel("P00", self)
+        self.participant_label = QLabel("P01", self)
         self.participant_label.hide()
         self.mechanism_label = QLabel("—", self)
         self.mechanism_label.setWordWrap(True)
-        self.phase_label = QLabel("Setup", self)
+        self.phase_label = QLabel("Thiết lập", self)
         self.phase_label.setWordWrap(True)
         self.block_progress_label = QLabel("—", self)
         self.block_progress_label.setWordWrap(True)
         self.message_label = QLabel(
-            "Nhập mã người tham gia, chọn thư mục CSV và bấm 'Tạo phiên mới'.",
+            "Nhập mã người thử, chọn thư mục CSV và bấm 'Tạo phiên mới'.",
             self,
         )
         self.message_label.setWordWrap(True)
@@ -202,14 +248,14 @@ class ExperimentRunnerWidget(QWidget):
         self.target_label = QLabel("—", self)
         self.target_label.setObjectName("experimentTargetCharacter")
         self.target_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.target_label.setStyleSheet("font-size: 72px; font-weight: bold;")
+        self.target_label.setStyleSheet("font-size: 48px; font-weight: bold;")
         self.code_progress_label = QLabel("—", self)
         self.code_progress_label.setWordWrap(True)
         self.attempt_label = QLabel("—", self)
         self.attempt_label.setWordWrap(True)
 
-        self.start_button = QPushButton("Start participant", self)
-        self.begin_block_button = QPushButton("Begin block", self)
+        self.start_button = QPushButton("Bắt đầu phiên", self)
+        self.begin_block_button = QPushButton("Bắt đầu block", self)
         self.start_button.clicked.connect(self._start_session)
         self.begin_block_button.clicked.connect(self._begin_block)
         self.begin_block_button.setEnabled(False)
@@ -226,6 +272,7 @@ class ExperimentRunnerWidget(QWidget):
         self.facilitator_note_input = QLineEdit(self.facilitator_bar)
         self.facilitator_note_input.setMinimumWidth(0)
         self.facilitator_note_input.setPlaceholderText("Ghi chú sự cố (F3)...")
+        self.facilitator_note_input.returnPressed.connect(lambda: self.trigger_facilitator_note())
         self.facilitator_note_button = QPushButton("F3", self.facilitator_bar)
         self.facilitator_note_button.setMaximumWidth(40)
         self.facilitator_note_button.clicked.connect(lambda: self.trigger_facilitator_note())
@@ -293,10 +340,16 @@ class ExperimentRunnerWidget(QWidget):
         self.rest_ergonomic_tip_label.setStyleSheet(
             "color: #cbd5e1; font-size: 13px; font-weight: normal;"
         )
-        self.skip_rest_button = QPushButton("Bỏ qua nghỉ (Điều phối viên)", self.rest_banner)
+        self.skip_rest_button = QPushButton("Bỏ qua nghỉ (Điều phối viên)", self._post_block_page)
+        self.skip_rest_button.setStyleSheet(
+            "QPushButton { background-color: transparent; color: #94A3B8; "
+            "border: 1px solid #334155; border-radius: 6px; padding: 4px 8px; "
+            "font-size: 11px; } "
+            "QPushButton:hover { color: #E2E8F0; border-color: #64748B; }"
+        )
         self.skip_rest_button.clicked.connect(self._request_skip_rest_confirmation)
 
-        self.skip_confirm_bar = QWidget(self.rest_banner)
+        self.skip_confirm_bar = QWidget(self._post_block_page)
         self.skip_confirm_label = QLabel(
             "Xác nhận điều phối viên muốn bỏ qua thời gian nghỉ?",
             self.skip_confirm_bar,
@@ -322,8 +375,6 @@ class ExperimentRunnerWidget(QWidget):
         rest_banner_layout.setSpacing(6)
         rest_banner_layout.addWidget(self.rest_countdown_label)
         rest_banner_layout.addWidget(self.rest_ergonomic_tip_label)
-        rest_banner_layout.addWidget(self.skip_rest_button)
-        rest_banner_layout.addWidget(self.skip_confirm_bar)
 
         self._post_form_stack = _AdaptiveStack(self._post_block_page)
         self.post_borg_form = BorgFormWidget(
@@ -350,6 +401,8 @@ class ExperimentRunnerWidget(QWidget):
         post_block_layout.setContentsMargins(0, 0, 0, 0)
         post_block_layout.setSpacing(8)
         post_block_layout.addWidget(self.rest_banner)
+        post_block_layout.addWidget(self.skip_rest_button, alignment=Qt.AlignmentFlag.AlignRight)
+        post_block_layout.addWidget(self.skip_confirm_bar)
         post_block_layout.addWidget(self._post_form_stack)
         post_block_layout.addStretch(1)
 
@@ -379,11 +432,13 @@ class ExperimentRunnerWidget(QWidget):
 
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        form.addRow("Participant", self.participant_input)
-        form.addRow("Mechanism", self.mechanism_label)
-        form.addRow("Phase", self.phase_label)
+        form.setVerticalSpacing(4)
+        form.addRow("Mã người thử", self.participant_input)
+        form.addRow("Cơ chế", self.mechanism_label)
+        form.addRow("Giai đoạn", self.phase_label)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(5)
         layout.addLayout(form)
         layout.addWidget(self.block_progress_label)
         layout.addWidget(self.message_label)
@@ -413,6 +468,40 @@ class ExperimentRunnerWidget(QWidget):
     def is_expanded_phase(self) -> bool:
         """Return True when the widget is currently displaying an expanded phase."""
         return self._expanded_phase
+
+    @staticmethod
+    def build_participant_hud(state: RunnerViewState | None) -> ExperimentTargetHud | None:
+        """Build an active-trial participant overlay HUD for CameraView, or None when idle."""
+        if (
+            state is None
+            or state.state not in (RunnerState.WARM_UP, RunnerState.FORMAL_CODES)
+            or not state.target_char
+        ):
+            return None
+        phase_label = "Làm quen" if state.state is RunnerState.WARM_UP else f"Mã {state.code_index}"
+        slot_count = len(state.code_chars) if state.code_chars else 4
+        slots = tuple("✓" if idx < state.completed_in_code else "_" for idx in range(slot_count))
+        attempt_text = (
+            f"Lần thử {state.attempt_no}/{state.max_attempts}" if state.attempt_no else ""
+        )
+        raw_msg = state.message.strip()
+        status_text = "" if raw_msg in ("", "Warm-up") else _format_runner_message(state)
+        status_kind: Literal["neutral", "ok", "error"] = "neutral"
+        if raw_msg == "Correct":
+            status_kind = "ok"
+        elif raw_msg.startswith("Incorrect:") or raw_msg in (
+            "Task Failed",
+            "Maximum attempts reached.",
+        ):
+            status_kind = "error"
+        return ExperimentTargetHud(
+            target_char=state.target_char,
+            phase_label=phase_label,
+            code_slots=slots,
+            attempt_text=attempt_text,
+            status_text=status_text,
+            status_kind=status_kind,
+        )
 
     def _browse_output_dir(self) -> None:
         current = self.output_dir_input.text().strip() or str(DEFAULT_EXPERIMENT_OUTPUT_DIR)
@@ -634,25 +723,27 @@ class ExperimentRunnerWidget(QWidget):
         self.participant_label.setText(state.participant_id or "—")
         if state.participant_id and state.state is not RunnerState.SETUP:
             self.participant_input.setText(state.participant_id)
-        self.mechanism_label.setText(state.mechanism or "—")
-        self.phase_label.setText(state.state.value.replace("_", " ").title())
+        self.mechanism_label.setText(_MECHANISM_LABELS.get(state.mechanism, state.mechanism or "—"))
+        self.phase_label.setText(
+            _PHASE_LABELS.get(state.state, state.state.value.replace("_", " ").title())
+        )
         self.target_label.setText(state.target_char or "—")
         self.attempt_label.setText(
-            f"Attempt {state.attempt_no}/{state.max_attempts}" if state.attempt_no else "—"
+            f"Lần thử {state.attempt_no}/{state.max_attempts}" if state.attempt_no else "—"
         )
         if state.code_chars:
             slots = ["✓" if index < state.completed_in_code else "_" for index in range(4)]
-            self.code_progress_label.setText(f"Code {state.code_index}: [{' '.join(slots)}]")
+            self.code_progress_label.setText(f"Mã {state.code_index}: [{' '.join(slots)}]")
         else:
             self.code_progress_label.setText(
-                "Warm-up: 4 characters" if state.phase == "warm_up" else "—"
+                "Làm quen: 4 ký tự" if state.phase == "warm_up" else "—"
             )
         self.block_progress_label.setText(
             f"Block {state.block_index}/{state.total_blocks}"
             if state.block_index and state.total_blocks
             else "—"
         )
-        self.message_label.setText(state.message or " ")
+        self.message_label.setText(_format_runner_message(state))
         show_setup = state.state in (RunnerState.SETUP, RunnerState.FINISHED)
         self.session_setup_bar.setVisible(show_setup)
         self.start_button.setEnabled(state.state is RunnerState.SETUP and self._session is not None)
@@ -672,6 +763,7 @@ class ExperimentRunnerWidget(QWidget):
         elif state.state in (RunnerState.POST_BLOCK, RunnerState.REST_NEXT_BLOCK):
             show_rest = state.rest_remaining_s > 0.0 or state.state is RunnerState.REST_NEXT_BLOCK
             self.rest_banner.setVisible(show_rest)
+            self.skip_rest_button.setVisible(show_rest)
             self.rest_countdown_label.setText(
                 f"Nghỉ giữa block: {format_countdown_mmss(state.rest_remaining_s)}"
             )
@@ -695,14 +787,14 @@ class ExperimentRunnerWidget(QWidget):
         elif state.state is RunnerState.FINISHED:
             summary_lines = [f"Hoàn tất phiên thực nghiệm cho {state.participant_id or '—'}."]
             if self._session is not None:
-                summary_lines.append(f"Telemetry CSV: {self._session.official_csv_path.name}")
+                summary_lines.append(f"Dữ liệu thử nghiệm: {self._session.official_csv_path.name}")
                 if self._session.block_questionnaires_path is not None:
                     summary_lines.append(
-                        f"Block questionnaires: {self._session.block_questionnaires_path.name}"
+                        f"Bảng hỏi từng block: {self._session.block_questionnaires_path.name}"
                     )
                 if self._session.session_summary_path is not None:
                     summary_lines.append(
-                        f"Session summary: {self._session.session_summary_path.name}"
+                        f"Tổng hợp phiên: {self._session.session_summary_path.name}"
                     )
             self.finished_summary_label.setText("\n".join(summary_lines))
             self._phase_stack.setCurrentWidget(self._finished_page)

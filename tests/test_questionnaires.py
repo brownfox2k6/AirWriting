@@ -476,6 +476,10 @@ def test_sus_ranking_form_widget_blocks_incomplete_and_duplicate_ranks(
         qt_app.processEvents()
         assert widget.is_valid() is True
         assert widget.submit_button.isEnabled() is True
+        from PyQt6.QtWidgets import QScrollArea
+
+        assert widget.findChildren(QScrollArea) == []
+        assert "SUS dự kiến" not in widget.validation_label.text()
 
         QTest.mouseClick(widget.submit_button, Qt.MouseButton.LeftButton)
         qt_app.processEvents()
