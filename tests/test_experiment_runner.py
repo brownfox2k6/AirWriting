@@ -531,3 +531,86 @@ def test_runner_session_questionnaire_validation_atomicity_and_rest_edges(
         assert no_op_skip.message == msg_before
     finally:
         session.close()
+
+
+def test_runner_on_committed_sample_applies_roi_aspect_preprocessing_without_mutating_telemetry(
+    tmp_path: Path,
+) -> None:
+    seen_samples: list[CharacterSample] = []
+
+    class RecordingRecognizer:
+        def __init__(self) -> None:
+            self.session: RunnerSession | None = None
+
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del k
+            seen_samples.append(sample)
+            assert self.session is not None
+            return [Prediction(self.session.view.target_char, 92.0)]
+
+    recognizer = RecordingRecognizer()
+    official = TelemetryCsvWriter(tmp_path / "official.csv")
+    warmup_writer = TelemetryCsvWriter(tmp_path / "warmup.csv")
+    session = RunnerSession(
+        load_config(),
+        recognizer=recognizer,
+        official_writer=official,
+        warmup_writer=warmup_writer,
+    )
+    recognizer.session = session
+    try:
+        session.start("P01", timestamp_s=0.0)
+        session.begin_block(timestamp_s=1.0)
+        # 16:9 horizontally squashed 'H' with a stray micro-speck
+        squashed_with_speck = CharacterSample(
+            label="0",
+            writer_id="live",
+            mechanism="M2_gesture",
+            roi_size=(640, 480),
+            strokes=(
+                Stroke(
+                    points=(
+                        TrajectoryPoint(0.78, 0.25, 1.1),
+                        TrajectoryPoint(0.785, 0.254, 1.12),
+                    )
+                ),
+                Stroke(
+                    points=(
+                        TrajectoryPoint(0.44, 0.42, 1.2),
+                        TrajectoryPoint(0.44, 0.72, 1.3),
+                    )
+                ),
+                Stroke(
+                    points=(
+                        TrajectoryPoint(0.44, 0.56, 1.4),
+                        TrajectoryPoint(0.54, 0.56, 1.5),
+                    )
+                ),
+                Stroke(
+                    points=(
+                        TrajectoryPoint(0.54, 0.42, 1.6),
+                        TrajectoryPoint(0.54, 0.72, 1.7),
+                    )
+                ),
+            ),
+        )
+        session.on_committed_sample(
+            squashed_with_speck,
+            timestamp_s=2.0,
+            roi_aspect_ratio=16.0 / 9.0,
+        )
+        assert len(seen_samples) == 1
+        # Micro-speck dropped and width expanded for recognition
+        assert seen_samples[0].num_strokes == 3
+        xs = [pt.x for s in seen_samples[0].strokes for pt in s.points]
+        ys = [pt.y for s in seen_samples[0].strokes for pt in s.points]
+        assert (max(xs) - min(xs)) > 0.4 * (max(ys) - min(ys))
+
+        # Raw telemetry keeps the unmodified 4-stroke sample count
+        session.close()
+        with (tmp_path / "warmup.csv").open(encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+        assert len(rows) == 1
+        assert int(rows[0]["num_strokes"]) == 4
+    finally:
+        session.close()

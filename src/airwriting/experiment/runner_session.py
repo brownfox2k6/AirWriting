@@ -33,7 +33,7 @@ from airwriting.experiment.telemetry import (
 )
 from airwriting.interaction.state_machine import InteractionSnapshot
 from airwriting.recognition.base import Prediction, Recognizer
-from airwriting.recognition.dollar_p import DollarPRecognizer
+from airwriting.recognition.dollar_p import DollarPRecognizer, preprocess_sample_for_recognition
 from airwriting.recognition.renderer import build_default_36_samples
 
 DEFAULT_FACILITATOR_NOTE: Final[str] = "technical_incident"
@@ -505,6 +505,7 @@ class RunnerSession:
         sample: CharacterSample,
         *,
         timestamp_s: float | None = None,
+        roi_aspect_ratio: float | None = None,
     ) -> RunnerViewState:
         """Predict a committed sample and finalize or await a rewrite for its target."""
         if self._state not in (RunnerState.WARM_UP, RunnerState.FORMAL_CODES):
@@ -514,7 +515,12 @@ class RunnerSession:
         if not self._tracker.is_trial_active:
             raise RuntimeError("No current character trial is active")
         now = self._now(timestamp_s)
-        predictions = self._recognizer.predict_top_k(sample, k=1)
+        recognition_sample = (
+            preprocess_sample_for_recognition(sample, roi_aspect_ratio=roi_aspect_ratio)
+            if roi_aspect_ratio is not None
+            else sample
+        )
+        predictions = self._recognizer.predict_top_k(recognition_sample, k=1)
         if not predictions:
             raise ValueError("Recognizer returned no Top-1 prediction")
         prediction = predictions[0]

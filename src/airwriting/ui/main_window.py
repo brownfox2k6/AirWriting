@@ -1265,6 +1265,7 @@ class MainWindow(QMainWindow):
             state = session.on_committed_sample(
                 snapshot.committed_sample,
                 timestamp_s=self._tracking_timestamp(),
+                roi_aspect_ratio=self._live_roi_aspect_ratio(),
             )
             if not state.awaiting_rewrite and self._interaction_mechanism is not None:
                 self._interaction_mechanism.clear()

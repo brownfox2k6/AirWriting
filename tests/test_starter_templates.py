@@ -166,3 +166,193 @@ def test_load_recognition_templates_covers_handwriting_variants_and_extra_dir(
     (extra_dir / "corrupt.json").write_text("{not valid json", encoding="utf-8")
     merged = load_recognition_templates(config, extra_data_dir=extra_dir)
     assert len(merged) == len(templates) + 1
+
+
+def test_lowercase_cursive_and_variant_trajectories_recognized_by_both_models() -> None:
+    from airwriting.core.trajectory import CharacterSample, Stroke, TrajectoryPoint
+    from airwriting.recognition.factory import create_recognizer
+
+    def _make(label: str, strokes_pts: list[list[tuple[float, float]]]) -> CharacterSample:
+        t = 0.0
+        strokes = []
+        for s_pts in strokes_pts:
+            pts = []
+            for x, y in s_pts:
+                pts.append(TrajectoryPoint(x=x, y=y, t=t))
+                t += 0.03
+            strokes.append(Stroke(points=tuple(pts)))
+            t += 0.1
+        return CharacterSample(
+            label=label,
+            writer_id="regression",
+            mechanism="M2",
+            roi_size=(640, 480),
+            strokes=tuple(strokes),
+        )
+
+    queries: list[tuple[str, CharacterSample]] = [
+        (
+            "H",
+            _make(
+                "H",
+                [
+                    [
+                        (0.26, 0.65),
+                        (0.34, 0.64),
+                        (0.42, 0.58),
+                        (0.47, 0.45),
+                        (0.52, 0.30),
+                        (0.54, 0.22),
+                        (0.50, 0.20),
+                        (0.46, 0.26),
+                        (0.45, 0.42),
+                        (0.45, 0.60),
+                        (0.45, 0.80),
+                        (0.46, 0.72),
+                        (0.50, 0.64),
+                        (0.56, 0.62),
+                        (0.62, 0.68),
+                        (0.68, 0.75),
+                        (0.74, 0.74),
+                    ]
+                ],
+            ),
+        ),
+        (
+            "H",
+            _make(
+                "H",
+                [
+                    [
+                        (0.32, 0.18),
+                        (0.32, 0.82),
+                        (0.32, 0.52),
+                        (0.48, 0.44),
+                        (0.64, 0.50),
+                        (0.68, 0.82),
+                    ]
+                ],
+            ),
+        ),
+        (
+            "A",
+            _make(
+                "A",
+                [
+                    [
+                        (0.66, 0.36),
+                        (0.48, 0.28),
+                        (0.28, 0.46),
+                        (0.30, 0.72),
+                        (0.48, 0.82),
+                        (0.66, 0.68),
+                        (0.66, 0.34),
+                        (0.66, 0.82),
+                        (0.76, 0.82),
+                    ]
+                ],
+            ),
+        ),
+        (
+            "D",
+            _make(
+                "D",
+                [
+                    [
+                        (0.68, 0.48),
+                        (0.48, 0.44),
+                        (0.28, 0.58),
+                        (0.30, 0.76),
+                        (0.48, 0.84),
+                        (0.68, 0.70),
+                        (0.68, 0.16),
+                        (0.68, 0.84),
+                    ]
+                ],
+            ),
+        ),
+        (
+            "E",
+            _make(
+                "E",
+                [
+                    [
+                        (0.28, 0.54),
+                        (0.70, 0.50),
+                        (0.66, 0.32),
+                        (0.48, 0.24),
+                        (0.30, 0.38),
+                        (0.28, 0.64),
+                        (0.44, 0.82),
+                        (0.72, 0.76),
+                    ]
+                ],
+            ),
+        ),
+        (
+            "R",
+            _make(
+                "R",
+                [
+                    [
+                        (0.34, 0.82),
+                        (0.34, 0.24),
+                        (0.34, 0.44),
+                        (0.50, 0.26),
+                        (0.68, 0.32),
+                        (0.74, 0.42),
+                    ]
+                ],
+            ),
+        ),
+        (
+            "T",
+            _make(
+                "T",
+                [
+                    [(0.46, 0.18), (0.46, 0.72), (0.56, 0.82), (0.72, 0.76)],
+                    [(0.28, 0.38), (0.68, 0.38)],
+                ],
+            ),
+        ),
+        (
+            "0",
+            _make(
+                "0",
+                [
+                    [
+                        (0.50, 0.16),
+                        (0.32, 0.32),
+                        (0.32, 0.68),
+                        (0.50, 0.84),
+                        (0.68, 0.68),
+                        (0.68, 0.32),
+                        (0.50, 0.16),
+                    ],
+                    [(0.70, 0.20), (0.30, 0.80)],
+                ],
+            ),
+        ),
+        (
+            "S",
+            _make(
+                "S",
+                [
+                    [
+                        (pt.x, pt.y)
+                        for pt in reversed(
+                            get_reference_template("S", load_config()).strokes[0].points
+                        )
+                    ]
+                ],
+            ),
+        ),
+    ]
+
+    for model_id in ("mobilenet_v3", "dollar_p"):
+        recognizer = create_recognizer(
+            load_config(overrides={"recognition": {"active_model": model_id}})
+        )
+        for expected, sample in queries:
+            preds = recognizer.predict_top_k(sample, k=3)
+            assert preds[0].label == expected, f"{model_id} expected {expected}, got {preds}"

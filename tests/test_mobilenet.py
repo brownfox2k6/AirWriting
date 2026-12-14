@@ -249,3 +249,78 @@ def test_default_mobilenet_checkpoint_path_is_cwd_independent_and_restores_threa
     preds = recognizer.predict_top_k(_sample("0", "cwd_test"), k=3)
     assert len(preds) == 3
     assert torch.get_num_threads() == prev_threads
+
+
+def test_augment_trajectory_for_training_is_deterministic_and_valid() -> None:
+    import numpy as np
+
+    from airwriting.core.trajectory import validate_sample
+    from airwriting.recognition.train_emnist import _augment_trajectory_for_training
+
+    sample = _sample("H", "W01")
+    cfg = AugmentConfig()
+    out_a = _augment_trajectory_for_training(sample, np.random.default_rng(77), cfg)
+    out_b = _augment_trajectory_for_training(sample, np.random.default_rng(77), cfg)
+
+    assert out_a == out_b
+    validate_sample(out_a)
+    for stroke in out_a.strokes:
+        for pt in stroke.points:
+            assert 0.0 <= pt.x <= 1.0
+            assert 0.0 <= pt.y <= 1.0
+
+
+def test_sample_balanced_emnist_includes_mapped_lowercase_with_balanced_counts() -> None:
+    import numpy as np
+
+    from airwriting.recognition.train_emnist import (
+        _DISTINCT_LOWERCASE_TO_UPPER,
+        _sample_balanced_emnist,
+        _sample_lowercase_emnist,
+    )
+
+    # Create synthetic dataset with 62 EMNIST classes (20 samples per class)
+    per_cls = 20
+    imgs = np.zeros((62 * per_cls, 28, 28), dtype=np.uint8)
+    targets = np.repeat(np.arange(62, dtype=np.int64), per_cls)
+    for cls_idx in range(62):
+        imgs[cls_idx * per_cls : (cls_idx + 1) * per_cls] = cls_idx
+
+    class _FakeEMNIST:
+        def __init__(self, data, targets) -> None:
+            self.data = data
+            self.targets = targets
+
+    fake = _FakeEMNIST(imgs, targets)
+    sampled_imgs, sampled_targets = _sample_balanced_emnist(
+        fake, max_per_class=10, seed=42, include_lowercase=True
+    )
+    assert len(sampled_imgs) == 36 * 10
+    for cls_idx in range(36):
+        assert int((sampled_targets == cls_idx).sum()) == 10
+
+    # Verify 'H' (index 17) received 50% uppercase (pixel value 17) and 50% lowercase 'h' (43)
+    h_imgs = sampled_imgs[sampled_targets == 17]
+    h_vals = set(int(img[0, 0]) for img in h_imgs)
+    assert h_vals == {17, 43}
+
+    # Verify excluded digit-colliding lowercase classes (g=42, i=44, l=47, o=50, q=52) are absent
+    all_pixel_vals = set(int(img[0, 0]) for img in sampled_imgs)
+    assert all_pixel_vals.isdisjoint({42, 44, 47, 50, 52})
+
+    # Verify _sample_lowercase_emnist extracts all 21 mapped lowercase classes mapped to 10..35
+    lower_imgs, lower_targets = _sample_lowercase_emnist(fake, max_per_class=5, seed=42)
+    assert len(lower_imgs) == 21 * 5
+    assert set(lower_targets.tolist()) == set(_DISTINCT_LOWERCASE_TO_UPPER.values()) | {
+        12,
+        19,
+        20,
+        25,
+        28,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+    }
