@@ -49,8 +49,8 @@ def _pose_classifier(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     seen_aspects: list[float] = []
     pose_by_marker = {
         0.0: HandPose.UNKNOWN,
-        1.0: HandPose.ONE_FINGER,
-        2.0: HandPose.TWO_FINGERS,
+        1.0: HandPose.PINCH,
+        2.0: HandPose.RELEASED,
         5.0: HandPose.OPEN_PALM,
     }
 
@@ -58,7 +58,9 @@ def _pose_classifier(monkeypatch: pytest.MonkeyPatch) -> list[float]:
         landmarks: tuple[tuple[float, float, float], ...] | None,
         *,
         aspect_ratio: float = 1.0,
+        was_pinching: bool = False,
     ) -> HandPose:
+        del was_pinching
         seen_aspects.append(aspect_ratio)
         if landmarks is None:
             return HandPose.UNKNOWN
@@ -292,7 +294,7 @@ def test_brief_unknown_flicker_keeps_stroke_while_sustained_unknown_finishes_cle
     _update(mechanism, 0.2, 0.2, 0.00, 1.0)
     _update(mechanism, 0.3, 0.3, 0.10, 1.0)
 
-    # Brief UNKNOWN (< 0.18s) keeps INKING active and resumes cleanly on ONE_FINGER
+    # Brief UNKNOWN (< 0.18s) keeps INKING active and resumes cleanly on PINCH
     flicker = _update(mechanism, 0.35, 0.35, 0.15, 0.0)
     assert flicker.state is InteractionState.INKING
     assert flicker.completed_strokes == ()
@@ -309,3 +311,39 @@ def test_brief_unknown_flicker_keeps_stroke_while_sustained_unknown_finishes_cle
     assert ended.state is InteractionState.WAITING_NEXT_STROKE
     assert len(ended.completed_strokes) == 1
     assert ended.completed_strokes[0].points[-1].x == pytest.approx(0.45)
+
+
+def test_real_pinch_hysteresis_sustains_stroke_through_mid_release_gap() -> None:
+    """Real landmarks use was_pinching hysteresis so pinch_ratio=0.32 stays INKING mid-stroke."""
+    from test_hand_pose import _build_hand_landmarks
+
+    config = load_config(overrides={"m2_gesture": {"debounce_s": 0.0}})
+    mechanism = M2GestureMechanism(config)
+
+    pinch_pts = tuple(_build_hand_landmarks(pinch=True))
+    mid_gap_pts = list(_build_hand_landmarks(pinch=True))
+    ix, iy, iz = mid_gap_pts[8]
+    mid_gap_pts[4] = (ix - 0.048, iy, iz)  # pinch_ratio = 0.32 in (0.26, 0.38)
+
+    def _res(pts: tuple[tuple[float, float, float], ...], xy: tuple[float, float], ts: float):
+        return TrackingResult(
+            state=TrackingState.HOVER,
+            handedness=Handedness.RIGHT,
+            raw_frame_point=xy,
+            frame_point=xy,
+            roi_point=xy,
+            landmarks=pts,
+            timestamp=ts,
+        )
+
+    assert mechanism.update(_res(pinch_pts, (0.2, 0.2), 0.0), timestamp_s=0.0).state is (
+        InteractionState.INKING
+    )
+    mid = mechanism.update(_res(tuple(mid_gap_pts), (0.4, 0.4), 0.1), timestamp_s=0.1)
+    assert mid.state is InteractionState.INKING
+    assert len(mid.active_stroke) == 2
+
+    released_pts = tuple(_build_hand_landmarks(index=True))
+    done = mechanism.update(_res(released_pts, (0.5, 0.5), 0.2), timestamp_s=0.2)
+    assert done.state is InteractionState.WAITING_NEXT_STROKE
+    assert len(done.completed_strokes) == 1

@@ -14,6 +14,7 @@ WRIST = 0
 THUMB_IP = 3
 THUMB_TIP = 4
 INDEX_MCP = 5
+INDEX_TIP = 8
 MIDDLE_MCP = 9
 PINKY_MCP = 17
 
@@ -28,6 +29,10 @@ _FINGER_TRIPLETS: tuple[tuple[int, int, int], ...] = (
 _EPS = 1e-6
 PALM_SCALE_TOO_FAR_MAX: float = 0.10
 PALM_SCALE_TOO_CLOSE_MIN: float = 0.30
+PINCH_ENTER_RATIO: float = 0.26
+PINCH_EXIT_RATIO: float = 0.38
+PINCH_MIN_INDEX_REACH: float = 1.05
+OPEN_PALM_MIN_PINCH_RATIO: float = 0.65
 
 
 class HandDistanceStatus(StrEnum):
@@ -50,18 +55,18 @@ class HandDistanceStatus(StrEnum):
 
 
 class HandPose(StrEnum):
-    """Discrete static hand poses recognized for the M2 explicit gesture mechanism."""
+    """Discrete static hand poses recognized for the Pinch-to-Ink M2 gesture mechanism."""
 
-    ONE_FINGER = "one_finger"
-    TWO_FINGERS = "two_fingers"
+    PINCH = "pinch"
+    RELEASED = "released"
     OPEN_PALM = "open_palm"
     UNKNOWN = "unknown"
 
     @property
     def display_label(self) -> str:
         labels = {
-            HandPose.ONE_FINGER: "1 ngón (Viết)",
-            HandPose.TWO_FINGERS: "2 ngón (Nhấc bút)",
+            HandPose.PINCH: "Chụm ngón (Viết)",
+            HandPose.RELEASED: "Mở ngón (Nhấc bút)",
             HandPose.OPEN_PALM: "Xòe 5 ngón (Chốt)",
             HandPose.UNKNOWN: "Không xác định",
         }
@@ -110,18 +115,35 @@ def _classify_finger(
     return None
 
 
-def _classify_thumb(landmarks: Sequence[Landmark3D], palm_scale: float) -> bool | None:
+def _is_strict_open_palm(
+    landmarks: Sequence[Landmark3D],
+    palm_scale: float,
+    pinch_ratio: float,
+) -> bool:
+    """Require all five digits genuinely straight and separated before signaling OPEN_PALM."""
+    if pinch_ratio < OPEN_PALM_MIN_PINCH_RATIO:
+        return False
+
     ip_to_pinky = _dist3d(landmarks[THUMB_IP], landmarks[PINKY_MCP])
     if ip_to_pinky < _EPS:
-        return None
+        return False
     thumb_ratio = _dist3d(landmarks[THUMB_TIP], landmarks[PINKY_MCP]) / ip_to_pinky
     tip_to_index_norm = _dist3d(landmarks[THUMB_TIP], landmarks[INDEX_MCP]) / palm_scale
-
-    if thumb_ratio >= 1.12 and tip_to_index_norm >= 0.40:
-        return True
-    if thumb_ratio <= 1.05:
+    if thumb_ratio < 1.18 or tip_to_index_norm < 0.48:
         return False
-    return None
+
+    wrist = landmarks[WRIST]
+    for mcp_idx, pip_idx, tip_idx in _FINGER_TRIPLETS:
+        wrist_to_pip = _dist3d(wrist, landmarks[pip_idx])
+        if wrist_to_pip < _EPS:
+            return False
+        ratio = _dist3d(wrist, landmarks[tip_idx]) / wrist_to_pip
+        tip_to_mcp_norm = _dist3d(landmarks[mcp_idx], landmarks[tip_idx]) / palm_scale
+        cos_bend = _cos_angle_3d(landmarks[mcp_idx], landmarks[pip_idx], landmarks[tip_idx])
+        if cos_bend is None or ratio < 1.25 or tip_to_mcp_norm < 0.55 or cos_bend < 0.60:
+            return False
+
+    return True
 
 
 def _is_positive_finite(value: float) -> bool:
@@ -190,32 +212,30 @@ def classify_hand_pose(
     landmarks: Sequence[Landmark3D] | None,
     *,
     aspect_ratio: float = 1.0,
+    was_pinching: bool = False,
 ) -> HandPose:
-    """Classify 21 MediaPipe 3D landmarks into `ONE_FINGER`, `TWO_FINGERS`, `OPEN_PALM`."""
+    """Classify 21 MediaPipe 3D landmarks into ``PINCH``, ``RELEASED``, or ``OPEN_PALM``."""
     palm_scale = compute_palm_scale(landmarks, aspect_ratio=aspect_ratio)
     if palm_scale is None or landmarks is None:
         return HandPose.UNKNOWN
 
     isotropic = _to_isotropic_landmarks(landmarks, aspect_ratio)
 
-    index_ext, middle_ext, ring_ext, pinky_ext = (
-        _classify_finger(isotropic, mcp, pip, tip, palm_scale) for mcp, pip, tip in _FINGER_TRIPLETS
-    )
-    thumb_ext = _classify_thumb(isotropic, palm_scale)
+    index_ext = _classify_finger(isotropic, *_FINGER_TRIPLETS[0], palm_scale)
 
-    # Relaxed thumb is allowed while writing (1 finger) or lifting (2 fingers).
-    if index_ext is True and middle_ext is False and ring_ext is not True and pinky_ext is not True:
-        return HandPose.ONE_FINGER
-    if index_ext is True and middle_ext is True and ring_ext is not True and pinky_ext is not True:
-        return HandPose.TWO_FINGERS
-    if (
-        thumb_ext is True
-        and index_ext is True
-        and middle_ext is True
-        and ring_ext is True
-        and pinky_ext is True
-    ):
+    pinch_ratio = _dist3d(isotropic[THUMB_TIP], isotropic[INDEX_TIP]) / palm_scale
+    index_reach = _dist3d(isotropic[WRIST], isotropic[INDEX_TIP]) / palm_scale
+
+    if _is_strict_open_palm(isotropic, palm_scale, pinch_ratio):
         return HandPose.OPEN_PALM
+
+    pinch_threshold = PINCH_EXIT_RATIO if was_pinching else PINCH_ENTER_RATIO
+    if pinch_ratio <= pinch_threshold and index_reach >= PINCH_MIN_INDEX_REACH:
+        return HandPose.PINCH
+
+    if pinch_ratio > PINCH_EXIT_RATIO and index_ext is True:
+        return HandPose.RELEASED
+
     return HandPose.UNKNOWN
 
 
@@ -224,7 +244,7 @@ class PoseDebouncer:
 
     def __init__(
         self,
-        debounce_s: float = 0.12,
+        debounce_s: float = 0.18,
         *,
         initial_pose: HandPose = HandPose.UNKNOWN,
     ) -> None:

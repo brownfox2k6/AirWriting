@@ -1099,8 +1099,8 @@ class CameraViewWidget(QWidget):
 
     def _draw_hand_pose_badge(self, painter: QPainter, roi_rect: ROIRect) -> None:
         pose_styles = {
-            HandPose.ONE_FINGER: (QColor(16, 214, 146), "☝ Viết"),
-            HandPose.TWO_FINGERS: (QColor(56, 189, 248), "✌ Nhấc"),
+            HandPose.PINCH: (QColor(16, 214, 146), "🤏 Viết"),
+            HandPose.RELEASED: (QColor(56, 189, 248), "✋ Nhấc"),
             HandPose.OPEN_PALM: (QColor(245, 158, 11), "🖐 Chốt"),
         }
         style = pose_styles.get(self._hand_pose)

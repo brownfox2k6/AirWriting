@@ -32,7 +32,7 @@ class DemoMechanismId(StrEnum):
     def label(self) -> str:
         labels = {
             DemoMechanismId.M1: "M1 — Dwell-Velocity",
-            DemoMechanismId.M2: "M2 — Cử chỉ 1/2 ngón",
+            DemoMechanismId.M2: "M2 — Chụm ngón (Pinch-to-Ink)",
             DemoMechanismId.M3: "M3 — Phím Space",
         }
         return labels[self]
@@ -41,7 +41,7 @@ class DemoMechanismId(StrEnum):
     def short_label(self) -> str:
         labels = {
             DemoMechanismId.M1: "M1 Giữ",
-            DemoMechanismId.M2: "M2 Cử chỉ",
+            DemoMechanismId.M2: "M2 Chụm ngón",
             DemoMechanismId.M3: "M3 Space",
         }
         return labels[self]
@@ -85,11 +85,11 @@ _MECHANISM_GUIDES: dict[DemoMechanismId, MechanismGuide] = {
     ),
     DemoMechanismId.M2: MechanismGuide(
         mechanism_id=DemoMechanismId.M2,
-        title="M2 — Cử chỉ 1 tay không chạm",
-        pen_down="Giơ 1 ngón trỏ (gập ngón giữa, áp út, út).",
-        pen_up="Giơ 2 ngón (trỏ + giữa) để nhấc bút và di chuyển.",
-        commit="Xòe cả 5 ngón tay giữ ~0.25s để chốt ký tự.",
-        single_line_hint="1 ngón viết • 2 ngón nhấc bút • Xòe 5 ngón ~0.25s để chốt",
+        title="Chụm ngón không chạm (Pinch-to-Ink)",
+        pen_down="Chụm đầu ngón cái và ngón trỏ để hạ bút viết.",
+        pen_up="Mở nhẹ ngón cái và ngón trỏ để nhấc bút, di chuyển an toàn.",
+        commit="Xòe cả 5 ngón tay giữ ~0.45s để chốt ký tự.",
+        single_line_hint="Chụm viết • Mở nhấc bút • Xòe 5 ngón ~0.45s để chốt",
     ),
     DemoMechanismId.M3: MechanismGuide(
         mechanism_id=DemoMechanismId.M3,
@@ -128,12 +128,12 @@ def get_mechanism_guide(
         m2 = config.m2_gesture
         return MechanismGuide(
             mechanism_id=DemoMechanismId.M2,
-            title="M2 — Cử chỉ 1 tay không chạm",
-            pen_down="Giơ 1 ngón trỏ (gập ngón giữa, áp út, út).",
-            pen_up="Giơ 2 ngón (trỏ + giữa) để nhấc bút và di chuyển.",
+            title="Chụm ngón không chạm (Pinch-to-Ink)",
+            pen_down="Chụm đầu ngón cái và ngón trỏ để hạ bút viết.",
+            pen_up="Mở nhẹ ngón cái và ngón trỏ để nhấc bút, di chuyển an toàn.",
             commit=f"Xòe cả 5 ngón tay giữ ~{m2.commit_hold_s:.2f}s để chốt ký tự.",
             single_line_hint=(
-                f"1 ngón viết • 2 ngón nhấc bút • Xòe 5 ngón ~{m2.commit_hold_s:.2f}s để chốt"
+                f"Chụm viết • Mở nhấc bút • Xòe 5 ngón ~{m2.commit_hold_s:.2f}s để chốt"
             ),
         )
     return _MECHANISM_GUIDES[DemoMechanismId.M3]
@@ -241,7 +241,7 @@ class ThresholdPanel(QWidget):
         m1_form.addRow("Bán kính (dwell_radius):", self.dwell_radius_spin)
         m1_form.addRow("Chờ chốt (commit_timeout):", self.m1_timeout_spin)
 
-        m2_group = QGroupBox("Ngưỡng M2 (Cử chỉ 1/2/5 ngón)", parent=self)
+        m2_group = QGroupBox("Ngưỡng M2 (Chụm ngón / Xòe chốt)", parent=self)
         m2_form = QFormLayout(m2_group)
         m2_form.addRow("Chống rung (debounce):", self.m2_debounce_spin)
         m2_form.addRow("Giữ xòe chốt (commit_hold):", self.m2_commit_hold_spin)

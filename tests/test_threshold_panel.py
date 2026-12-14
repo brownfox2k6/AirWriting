@@ -24,8 +24,8 @@ def test_get_mechanism_guide_exposes_distinct_vietnamese_instructions() -> None:
     assert "chờ" in m1.commit.lower() or "roi" in m1.commit.lower()
 
     m2 = guides[DemoMechanismId.M2]
-    assert "1 ngón" in m2.pen_down.lower()
-    assert "2 ngón" in m2.pen_up.lower()
+    assert "chụm" in m2.pen_down.lower()
+    assert "mở" in m2.pen_up.lower()
     assert "5 ngón" in m2.commit.lower()
 
     m3 = guides[DemoMechanismId.M3]

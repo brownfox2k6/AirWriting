@@ -93,7 +93,7 @@ def test_locked_default_config_catalog_and_dollar_p_recognizer() -> None:
         config.m1_dwell.dwell_radius,
         config.m1_dwell.commit_timeout_s,
     ) == (0.45, 0.45, 0.03, 1.1)
-    assert (config.m2_gesture.debounce_s, config.m2_gesture.commit_hold_s) == (0.12, 0.25)
+    assert (config.m2_gesture.debounce_s, config.m2_gesture.commit_hold_s) == (0.18, 0.45)
     assert (config.m3_spacebar.commit_timeout_s, config.m3_spacebar.use_timeout_commit) == (
         1.0,
         False,

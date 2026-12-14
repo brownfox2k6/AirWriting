@@ -73,8 +73,8 @@ _PHASE_LABELS: dict[RunnerState, str] = {
 _MECHANISM_LABELS: dict[str, str] = {
     "M1_DWELL": "M1 · Giữ chọn",
     "M1": "M1 · Giữ chọn",
-    "M2_GESTURE": "M2 · Cử chỉ tay",
-    "M2": "M2 · Cử chỉ tay",
+    "M2_GESTURE": "M2 · Chụm ngón",
+    "M2": "M2 · Chụm ngón",
     "M3_SPACEBAR": "M3 · Phím Space",
     "M3": "M3 · Phím Space",
 }

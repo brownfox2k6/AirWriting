@@ -58,8 +58,8 @@
     "commit_timeout_s": 1.1
   },
   "m2_gesture": {
-    "debounce_s": 0.12,
-    "commit_hold_s": 0.25
+    "debounce_s": 0.18,
+    "commit_hold_s": 0.30
   },
   "m3_spacebar": {
     "commit_timeout_s": 1.0,

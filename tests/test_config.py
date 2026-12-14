@@ -67,8 +67,8 @@ def test_load_default_config_exposes_interaction_filter_and_experiment_defaults(
     assert 0.4 <= config.m1_dwell.dwell_end_s <= 0.5
     assert config.m1_dwell.dwell_radius > 0.0
     assert 1.0 <= config.m1_dwell.commit_timeout_s <= 1.2
-    assert config.m2_gesture.debounce_s == 0.12
-    assert config.m2_gesture.commit_hold_s == 0.25
+    assert config.m2_gesture.debounce_s == 0.18
+    assert config.m2_gesture.commit_hold_s == 0.45
     assert config.m3_spacebar.commit_timeout_s == 1.0
     assert config.m3_spacebar.use_timeout_commit is False
     assert config.recognition.active_model == "mobilenet_v3"

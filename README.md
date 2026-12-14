@@ -14,7 +14,7 @@ AirWriting là hệ thống nhận diện chữ viết trên không bằng webca
 ### Persona 2 — Điều phối viên & Người tham gia thực nghiệm HCI (`Experiment Runner`)
 - **Bối cảnh**: Đánh giá đối chứng trong cùng chủ thể (*within-subjects*) 3 cơ chế phân đoạn nét:
   - **M1 (`Dwell-Velocity`)**: Dừng tại chỗ đủ ngưỡng thời gian để hạ bút/nhấc bút, tự động chốt ký tự sau thời gian chờ.
-  - **M2 (`Gesture`)**: Dùng 1 ngón trỏ để viết, 2 ngón để di chuyển không viết (hover), xòe 5 ngón giữ ngắn để chốt ký tự.
+  - **M2 (`Gesture` — Pinch-to-Ink)**: Chụm đầu ngón cái và ngón trỏ để viết, mở nhẹ để nhấc bút (Hover an toàn), xòe 5 ngón giữ ngắn để chốt ký tự.
   - **M3 (`Spacebar` — Baseline)**: Nhấn giữ phím `Space` để viết, nhả `Space` để nhấc bút, nhấn `Enter` để chốt ký tự.
 - **Kịch bản**: Hệ thống tự động chia lịch trình cân bằng 6 hoán vị (`P01–P12`), tách riêng lượt làm quen (*warm-up*) và lượt đo chính thức trên **16 ký tự cân bằng** (8 đơn nét + 8 đa nét), tự động phát hiện **False Start / False End**, ghi telemetry CSV thời gian thực, thu phiếu **Borg CR10**, **NASA-TLX**, **SUS** và xuất trọn bộ bảng thống kê (`Friedman`, `Wilcoxon + Bonferroni`) cùng biểu đồ báo cáo 300 DPI.
 
@@ -76,7 +76,8 @@ python -m airwriting --camera-index 0 --config config/default_config.json
 
 Thanh công cụ trên cùng cho phép chuyển đổi nhanh giữa **3 chế độ làm việc** và tay thuận (**Phải / Trái**):
 
-1. **Demo Mode**: Hoán đổi nóng `M1 Giữ` / `M2 Cử chỉ` / `M3 Space`, mở bảng **Tinh chỉnh ngưỡng**, viết mã hóa chất/mẫu/thiết bị để tra cứu trên `config/lab_catalog.json`, đối chiếu quỹ đạo ở ô **XAI**, và dùng các nút Dwell ảo ở vành đai ngoài (`Lùi nét`, `Xóa chữ`, `Xóa mã`, `Sao chép`).
+1. **Demo Mode**: Chạy trực tiếp cơ chế chụm ngón không chạm (Pinch-to-Ink) — chụm ngón cái + ngón trỏ để viết, mở nhẹ để nhấc bút, xòe 5 ngón để chốt, tra cứu trên `config/lab_catalog.json`, đối chiếu quỹ đạo ở ô **XAI**, và dùng các nút Dwell ảo ở vành đai ngoài (`Lùi nét`, `Xóa chữ`, `Xóa mã`, `Sao chép`).
+   - Ngăn kéo `⚙ Điều phối` dùng để chuyển tay thuận (`Phải / Trái`), đổi mô hình nhận diện, tinh chỉnh ngưỡng hoặc chuyển sang **Thu thập mẫu** / **Thực nghiệm HCI** (nơi mở chọn so sánh 3 cơ chế `M1 Giữ` / `M2 Chụm ngón` / `M3 Space`).
    - Phím tắt: `Space` (giữ để viết ở M3), `Enter` (chốt ký tự ở M3), `1`/`2`/`3` (chọn nhanh ứng viên Top-3), `Ctrl+Z` (Undo 1 nét), `Esc` (Clear chữ), `Backspace` (xóa ký tự cuối), `Ctrl+Shift+C` (Copy chuỗi).
 2. **Thu thập dữ liệu (`Data Collector`)**: Ghi mẫu quỹ đạo JSON chuẩn hóa ROI theo mã người viết ẩn danh (`W01`, `W02`, ...) vào `data/raw/` (không lưu ảnh hay video).
 3. **Experiment Runner**: Chạy phiên thực nghiệm đối chứng theo mã người tham gia (`P01–P12`), tự động khóa cơ chế theo từng block và xuất CSV telemetry + phiếu hỏi.

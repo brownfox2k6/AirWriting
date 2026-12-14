@@ -500,11 +500,17 @@ class MainWindow(QMainWindow):
 
         drawer_row_2 = QHBoxLayout()
         drawer_row_2.setSpacing(8)
-        mech_label = QLabel("Cơ chế:", parent=self._facilitator_drawer)
-        drawer_row_2.addWidget(mech_label)
-        drawer_row_2.addWidget(self.m1_button)
-        drawer_row_2.addWidget(self.m2_button)
-        drawer_row_2.addWidget(self.m3_button)
+        self._mechanism_selector_widget = QWidget(self._facilitator_drawer)
+        mech_row = QHBoxLayout(self._mechanism_selector_widget)
+        mech_row.setContentsMargins(0, 0, 0, 0)
+        mech_row.setSpacing(8)
+        mech_label = QLabel("Cơ chế:", parent=self._mechanism_selector_widget)
+        mech_row.addWidget(mech_label)
+        mech_row.addWidget(self.m1_button)
+        mech_row.addWidget(self.m2_button)
+        mech_row.addWidget(self.m3_button)
+        self._mechanism_selector_widget.setVisible(False)
+        drawer_row_2.addWidget(self._mechanism_selector_widget)
         drawer_row_2.addWidget(self.settings_toggle_button)
         model_label = QLabel("Nhận diện:", parent=self._facilitator_drawer)
         drawer_row_2.addWidget(model_label)
@@ -716,11 +722,14 @@ class MainWindow(QMainWindow):
         guide = get_mechanism_guide(self._active_mechanism_id, config=self._config)
         self.instruction_body_label.setText(guide.formatted_summary())
         self.compact_hint_label.setText(guide.compact_hint())
-        self.mechanism_badge_label.setText(
-            f"{self._active_mechanism_id.short_label} · Tay {self._handedness.display_label}"
-        )
+        if self._app_mode is AppMode.DEMO:
+            self.mechanism_badge_label.setText(f"Tay {self._handedness.display_label}")
+        else:
+            self.mechanism_badge_label.setText(
+                f"{self._active_mechanism_id.short_label} · Tay {self._handedness.display_label}"
+            )
         compact_icons = {
-            DemoMechanismId.M2: "☝ Viết  ·  ✌ Nhấc  ·  🖐 Chốt",
+            DemoMechanismId.M2: "🤏 Chụm viết  ·  ✋ Mở nhấc  ·  🖐 Xòe chốt",
             DemoMechanismId.M1: "● Giữ viết  ·  ○ Giữ nhấc  ·  ⏱ Tự chốt",
             DemoMechanismId.M3: "␣ Giữ viết  ·  ␣ Nhả  ·  ↵ Chốt",
         }[self._active_mechanism_id]
@@ -981,8 +990,6 @@ class MainWindow(QMainWindow):
             self.xai_panel.clear()
         if self._is_low_confidence:
             self.xai_panel.set_expanded(True)
-        elif not self.xai_panel.is_user_pinned:
-            self.xai_panel.set_expanded(False)
         top3_idle = self._top3_dwell.set_candidates(
             [(pred.label, pred.confidence) for pred in predictions],
             selected_index=0,
@@ -1328,13 +1335,22 @@ class MainWindow(QMainWindow):
             }[mode]
         )
         if mode is AppMode.DEMO:
+            self._mechanism_selector_widget.setVisible(False)
             self.set_facilitator_drawer_visible(False)
             self._station_title_label.setText("Trạm tra cứu Lab")
+            if (
+                self._configured_runner_block_index is not None
+                and not self._runner_block_active()
+                and self._active_mechanism_id is not DemoMechanismId.M2
+            ):
+                self.select_mechanism(DemoMechanismId.M2)
         else:
+            self._mechanism_selector_widget.setVisible(True)
             self.set_facilitator_drawer_visible(True)
             self._station_title_label.setText(
                 "Thu thập mẫu" if mode is AppMode.DATA_COLLECTOR else "Thực nghiệm HCI"
             )
+        self._refresh_header_guide()
         self._sync_experiment_layout()
         non_runner = mode is not AppMode.EXPERIMENT_RUNNER
         self._undo_shortcut.setEnabled(non_runner)
@@ -1675,7 +1691,11 @@ class MainWindow(QMainWindow):
             self._interaction_mechanism.set_aspect_ratio(self._live_roi_aspect_ratio())
         elif isinstance(self._interaction_mechanism, M2GestureMechanism):
             self._interaction_mechanism.set_aspect_ratio(self._frame_aspect_ratio)
-        raw_pose = classify_hand_pose(result.landmarks, aspect_ratio=self._frame_aspect_ratio)
+        raw_pose = classify_hand_pose(
+            result.landmarks,
+            aspect_ratio=self._frame_aspect_ratio,
+            was_pinching=(self._hand_pose is HandPose.PINCH),
+        )
         stable_pose = self._pose_debouncer.update(raw_pose, result.timestamp)
         self._set_hand_pose(stable_pose)
         distance_status = classify_hand_distance(

@@ -49,10 +49,14 @@ def _pose_hand(
     middle: bool = False,
     ring: bool = False,
     pinky: bool = False,
+    pinch: bool = False,
 ) -> DetectedHand:
     pts: list[tuple[float, float, float]] = [(0.50, 0.70, 0.0)]
     pts.extend([(0.46, 0.66, 0.0), (0.43, 0.61, 0.0)])
-    if thumb:
+    if pinch:
+        index = True
+        pts.extend([(0.44, 0.50, 0.0), (0.45, 0.44, 0.0)])
+    elif thumb:
         pts.extend([(0.40, 0.57, 0.0), (0.37, 0.54, 0.0)])
     else:
         pts.extend([(0.47, 0.59, 0.0), (0.52, 0.60, 0.0)])
@@ -402,7 +406,7 @@ def test_main_window_displays_live_debounced_hand_pose_and_resets_on_loss(
 ) -> None:
     config = load_config(overrides={"m2_gesture": {"debounce_s": 0.04}})
     source = RepeatingFrameSource(open_ok=True, width=640, height=480)
-    detector = ControllableHandDetector([_pose_hand(Handedness.RIGHT, index=True)])
+    detector = ControllableHandDetector([_pose_hand(Handedness.RIGHT, pinch=True)])
 
     window = MainWindow(
         config,
@@ -412,13 +416,13 @@ def test_main_window_displays_live_debounced_hand_pose_and_resets_on_loss(
     )
     window.resize(1000, 600)
 
-    assert pump_until(qt_app, lambda: window.hand_pose is HandPose.ONE_FINGER)
-    assert window.camera_view.hand_pose is HandPose.ONE_FINGER
+    assert pump_until(qt_app, lambda: window.hand_pose is HandPose.PINCH)
+    assert window.camera_view.hand_pose is HandPose.PINCH
     window.camera_view.grab()
 
-    detector.hands = [_pose_hand(Handedness.RIGHT, index=True, middle=True)]
-    assert pump_until(qt_app, lambda: window.hand_pose is HandPose.TWO_FINGERS)
-    assert window.camera_view.hand_pose is HandPose.TWO_FINGERS
+    detector.hands = [_pose_hand(Handedness.RIGHT, index=True)]
+    assert pump_until(qt_app, lambda: window.hand_pose is HandPose.RELEASED)
+    assert window.camera_view.hand_pose is HandPose.RELEASED
 
     detector.hands = [
         _pose_hand(Handedness.RIGHT, thumb=True, index=True, middle=True, ring=True, pinky=True)
@@ -894,7 +898,7 @@ def test_main_window_filters_one_frame_pose_flicker_via_debounce(
 ) -> None:
     config = load_config(overrides={"m2_gesture": {"debounce_s": 0.12}})
     source = RepeatingFrameSource(open_ok=True, width=640, height=480)
-    detector = ControllableHandDetector([_pose_hand(Handedness.RIGHT, index=True)])
+    detector = ControllableHandDetector([_pose_hand(Handedness.RIGHT, pinch=True)])
 
     window = MainWindow(
         config,
@@ -902,11 +906,11 @@ def test_main_window_filters_one_frame_pose_flicker_via_debounce(
         hand_detector_factory=lambda: detector,
         auto_start=True,
     )
-    assert pump_until(qt_app, lambda: window.hand_pose is HandPose.ONE_FINGER)
+    assert pump_until(qt_app, lambda: window.hand_pose is HandPose.PINCH)
 
-    # Inject a single-frame TWO_FINGERS flicker (~0.01s << 0.12s debounce)
+    # Inject a single-frame RELEASED flicker (~0.01s << 0.12s debounce)
     observed_during_flicker: list[HandPose] = []
-    detector.flicker_once = [_pose_hand(Handedness.RIGHT, index=True, middle=True)]
+    detector.flicker_once = [_pose_hand(Handedness.RIGHT, index=True)]
     start_calls = detector.detect_calls
     assert pump_until(
         qt_app,
@@ -915,7 +919,7 @@ def test_main_window_filters_one_frame_pose_flicker_via_debounce(
             and detector.detect_calls >= start_calls + 5
         ),
     )
-    assert set(observed_during_flicker) == {HandPose.ONE_FINGER}
+    assert set(observed_during_flicker) == {HandPose.PINCH}
 
     window.close()
     qt_app.processEvents()
@@ -1374,11 +1378,16 @@ def test_main_window_hot_switches_m1_m2_m3_updates_guide_and_resets_canvas(
     window.show()
     qt_app.processEvents()
 
-    # Default mechanism starts on touchless M2 Gesture for gloved lab users
+    # Default mechanism starts on touchless M2 Pinch-to-Ink for gloved lab users
     assert window.active_mechanism_id is DemoMechanismId.M2
     assert isinstance(window.interaction_mechanism, M2GestureMechanism)
     assert "5 ngón" in window.instruction_body_label.text()
     assert window.camera_view._show_hand_pose_badge is True
+
+    # Open Data Collector so M1/M2/M3 selector is visible for evaluation/collection switching
+    window.collector_mode_button.click()
+    qt_app.processEvents()
+    assert window._mechanism_selector_widget.isVisible() is True
 
     # Switch to M3 via button click -> hides M2 pose badge & accepts Spacebar/Enter
     seen_mechanisms: list[DemoMechanismId] = []
@@ -1480,7 +1489,7 @@ def test_main_window_threshold_panel_updates_live_saves_and_resets(
         panel = window.threshold_panel
         panel.dwell_start_spin.setValue(0.30)
         panel.m1_timeout_spin.setValue(0.80)
-        panel.m2_debounce_spin.setValue(0.18)
+        panel.m2_debounce_spin.setValue(0.24)
         panel.one_euro_enabled_check.setChecked(False)
         panel.one_euro_min_cutoff_spin.setValue(2.00)
         panel.one_euro_beta_spin.setValue(0.25)
@@ -1488,7 +1497,7 @@ def test_main_window_threshold_panel_updates_live_saves_and_resets(
         assert len(tuned_events) == 6
         assert abs(window.config.m1_dwell.dwell_start_s - 0.30) < 1e-9
         assert abs(window.config.m1_dwell.commit_timeout_s - 0.80) < 1e-9
-        assert abs(window.config.m2_gesture.debounce_s - 0.18) < 1e-9
+        assert abs(window.config.m2_gesture.debounce_s - 0.24) < 1e-9
         assert window.config.one_euro.enabled is False
         assert abs(window.config.one_euro.min_cutoff - 2.00) < 1e-9
         assert abs(window.config.one_euro.beta - 0.25) < 1e-9
@@ -1497,9 +1506,9 @@ def test_main_window_threshold_panel_updates_live_saves_and_resets(
         assert abs(window.interaction_mechanism.dwell_config.dwell_start_s - 0.30) < 1e-9
         assert abs(window.interaction_mechanism.dwell_config.commit_timeout_s - 0.80) < 1e-9
 
-        # Switch button -> M2 inherits the live tuned debounce config (0.18s)
+        # Switch button -> M2 inherits the live tuned debounce config (0.24s)
         window.select_mechanism(DemoMechanismId.M2)
-        assert abs(window._pose_debouncer.debounce_s - 0.18) < 1e-9
+        assert abs(window._pose_debouncer.debounce_s - 0.24) < 1e-9
         assert window._tracker._filter.config.enabled is False
 
         # Save button persists tuned config to isolated save_target cleanly
@@ -1878,9 +1887,9 @@ def test_main_window_xai_panel_updates_on_commit_and_top3_selection(
     try:
         central = window.centralWidget()
         assert central is not None
-        # XAI panel starts collapsed in Demo Mode sidebar and never obscures CameraViewWidget
+        # XAI panel starts expanded in Demo Mode sidebar and never obscures CameraViewWidget
         assert not window.xai_panel.isHidden()
-        assert window.xai_panel.is_expanded is False
+        assert window.xai_panel.is_expanded is True
         cam_rect = window.camera_view.geometry()
         xai_origin = window.xai_panel.mapTo(central, window.xai_panel.rect().topLeft())
         assert xai_origin.x() >= cam_rect.right()
@@ -1891,7 +1900,9 @@ def test_main_window_xai_panel_updates_on_commit_and_top3_selection(
         assert window.xai_panel.user_sample is None
         assert window.xai_panel.reference_label is None
 
-        # Commit a low-confidence character (58%) -> auto-expands XAI panel
+        # User can manually collapse; a subsequent low-confidence commit (58%) auto-expands it
+        window.xai_panel.toggle_button.click()
+        assert window.xai_panel.is_expanded is False
         window.process_tracking_result(_tracking_result(0.0, (0.25, 0.30)))
         QTest.keyPress(window, Qt.Key.Key_Space)
         window.process_tracking_result(_tracking_result(0.05, (0.25, 0.30)))
@@ -2244,18 +2255,20 @@ def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawe
             btn for btn in window.lab_lookup_panel.findChildren(QPushButton) if btn.isVisible()
         ] == []
 
-        # Minimal header shows concise active M2 mechanism & hand badge; FPS sits in drawer
-        assert "M2 Cử chỉ" in window.mechanism_badge_label.text()
-        assert "Tay Phải" in window.mechanism_badge_label.text()
+        # Minimal header in Demo Mode hides M1/M2/M3 jargon and displays handedness badge only
+        assert window.mechanism_badge_label.text() == "Tay Phải"
+        assert "M1" not in window.mechanism_badge_label.text()
+        assert "M2" not in window.mechanism_badge_label.text()
+        assert "M3" not in window.mechanism_badge_label.text()
         assert window._facilitator_drawer.isAncestorOf(window._fps_label)
         assert window._fps_label.isVisible() is False
 
-        # Facilitator Drawer opens via button click and closes cleanly back to minimal header
+        # Facilitator Drawer opens in Demo Mode without showing M1/M2/M3 mechanism buttons
         window.facilitator_drawer_button.click()
         qt_app.processEvents()
         assert window.is_facilitator_drawer_open is True
         assert window._fps_label.isVisible() is True
-        assert window.m1_button.isVisible() is True
+        assert window._mechanism_selector_widget.isVisible() is False
         assert window.mobilenet_model_button.isVisible() is True
         assert window.dollar_p_model_button.isVisible() is True
         assert window.collector_mode_button.isVisible() is True
@@ -2268,6 +2281,13 @@ def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawe
         qt_app.processEvents()
         assert window.config.recognition.active_model == "mobilenet_v3"
 
+        # Switching to DATA_COLLECTOR exposes M1/M2/M3 selector and mechanism badge cleanly
+        window.collector_mode_button.click()
+        qt_app.processEvents()
+        assert window._mechanism_selector_widget.isVisible() is True
+        assert window.m1_button.isVisible() is True
+        assert "M2 Chụm ngón" in window.mechanism_badge_label.text()
+
         window.m3_button.click()
         qt_app.processEvents()
         assert "M3 Space" in window.mechanism_badge_label.text()
@@ -2275,12 +2295,15 @@ def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawe
 
         window.m2_button.click()
         qt_app.processEvents()
-        assert "M2 Cử chỉ" in window.mechanism_badge_label.text()
-        assert "5 ngón" in window.compact_hint_label.text()
+        assert "M2 Chụm ngón" in window.mechanism_badge_label.text()
+        assert "Chụm" in window.compact_hint_label.text()
 
-        window.facilitator_drawer_button.click()
+        # Returning to Demo Mode hides M1/M2/M3 selector and badge jargon again
+        window.demo_mode_button.click()
         qt_app.processEvents()
         assert window.is_facilitator_drawer_open is False
+        assert window._mechanism_selector_widget.isVisible() is False
+        assert window.mechanism_badge_label.text() == "Tay Phải"
         assert {btn for btn in window.findChildren(QPushButton) if btn.isVisible()} == {
             window.facilitator_drawer_button,
             window.xai_panel.toggle_button,
@@ -2291,10 +2314,12 @@ def test_touchless_demo_mode_minimal_chrome_viewport_ratio_and_facilitator_drawe
         window.set_app_mode(AppMode.DATA_COLLECTOR)
         qt_app.processEvents()
         assert window.is_facilitator_drawer_open is True
+        assert window._mechanism_selector_widget.isVisible() is True
         assert window.camera_view.dwell_button_state is None
         window.set_app_mode(AppMode.DEMO)
         qt_app.processEvents()
         assert window.is_facilitator_drawer_open is False
+        assert window._mechanism_selector_widget.isVisible() is False
         assert window.camera_view.dwell_button_state is not None
         assert window.active_mechanism_id is DemoMechanismId.M2
 
@@ -2703,10 +2728,10 @@ def test_main_window_full_p00_pilot_session_with_non_interrupting_f1_f2_f3_and_t
         point: tuple[float, float],
         pose_kind: str,
     ) -> TrackingResult:
-        if pose_kind == "one_finger":
+        if pose_kind in ("pinch", "one_finger"):
+            hand = _pose_hand(Handedness.RIGHT, pinch=True)
+        elif pose_kind in ("released", "two_fingers"):
             hand = _pose_hand(Handedness.RIGHT, index=True)
-        elif pose_kind == "two_fingers":
-            hand = _pose_hand(Handedness.RIGHT, index=True, middle=True)
         else:
             hand = _pose_hand(
                 Handedness.RIGHT,

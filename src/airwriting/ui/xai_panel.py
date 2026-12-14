@@ -283,14 +283,14 @@ class XAIExplainPanel(QWidget):
         self._confidence: float | None = None
         self._user_norm: tuple[NormalizedStroke, ...] = ()
         self._ref_norm: tuple[NormalizedStroke, ...] = ()
-        self._expanded: bool = False
+        self._expanded: bool = True
         self._user_pinned: bool = False
 
         self._summary_label = QLabel("Quỹ đạo đối chiếu", parent=self)
         self._summary_label.setWordWrap(True)
         self._summary_label.setStyleSheet("color: #E2E8F0; font-size: 12px; font-weight: 600;")
 
-        self.toggle_button = QPushButton("Xem ▸", parent=self)
+        self.toggle_button = QPushButton("Thu gọn ▾", parent=self)
         self.toggle_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.toggle_button.setStyleSheet(
             "QPushButton { background-color: #0F172A; color: #93C5FD; "
@@ -308,7 +308,7 @@ class XAIExplainPanel(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
         self._build_layout()
-        self.set_expanded(False)
+        self.set_expanded(True)
 
     def _build_layout(self) -> None:
         root = QVBoxLayout(self)

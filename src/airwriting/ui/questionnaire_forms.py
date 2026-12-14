@@ -68,7 +68,7 @@ SUS_QUESTIONS_VI: Final[tuple[str, ...]] = (
 
 _MECHANISM_OPTIONS: Final[tuple[tuple[str, str], ...]] = (
     ("M1", "M1 — Dwell-Velocity"),
-    ("M2", "M2 — Cử chỉ 1/2 ngón"),
+    ("M2", "M2 — Chụm ngón (Pinch)"),
     ("M3", "M3 — Phím Space"),
 )
 

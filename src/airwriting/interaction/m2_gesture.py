@@ -20,7 +20,7 @@ def _is_finite_number(value: float) -> bool:
 
 
 class M2GestureMechanism:
-    """Ink with one finger, lift with two, and commit by holding an open palm."""
+    """Ink by pinching thumb+index, lift by opening fingers, and commit with open palm."""
 
     def __init__(
         self,
@@ -179,6 +179,7 @@ class M2GestureMechanism:
         raw_pose = classify_hand_pose(
             tracking.landmarks,
             aspect_ratio=self._aspect_ratio,
+            was_pinching=self._inking,
         )
         stable_pose = self._debouncer.update(raw_pose, float(timestamp_s))
 
@@ -189,13 +190,13 @@ class M2GestureMechanism:
             self._unknown_since = None
             return self._snapshot(self._idle_state(), cursor)
 
-        if stable_pose is HandPose.ONE_FINGER:
+        if stable_pose is HandPose.PINCH:
             self._commit_started_at = None
             self._unknown_since = None
             self._record_point(cursor[0], cursor[1], float(timestamp_s))
             return self._snapshot(InteractionState.INKING, cursor)
 
-        if stable_pose is HandPose.TWO_FINGERS:
+        if stable_pose is HandPose.RELEASED:
             self._unknown_since = None
             if self._inking:
                 self._finish_active_stroke(
