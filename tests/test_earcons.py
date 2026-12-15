@@ -32,7 +32,7 @@ def test_earcon_pcm_patterns_are_short_distinct_and_faded() -> None:
     assert len(samples[EarconEvent.PEN_DOWN]) == 2646
     assert len(samples[EarconEvent.PEN_UP]) == 2646
     assert len(samples[EarconEvent.COMMIT]) == 4410
-    assert len({data for data in pcm.values()}) == 3
+    assert len({data for data in pcm.values()}) == len(EarconEvent)
     for waveform in samples.values():
         assert waveform[0] == 0
         assert waveform[-1] == 0
@@ -101,3 +101,31 @@ def test_backend_failure_falls_back_silently_and_toggle_allows_retry() -> None:
     player.set_enabled(True)
     assert player.notify_transition(InteractionState.HOVER, InteractionState.INKING) is None
     assert backend.calls == 2
+
+
+def test_notify_lab_lookup_plays_multimodal_hazard_and_incompatibility_earcons() -> None:
+    backend = RecordingAudioBackend()
+    player = EarconPlayer(backend=backend)
+
+    assert player.notify_lab_lookup("safe") is EarconEvent.LOOKUP_SAFE
+    assert player.notify_lab_lookup("caution") is EarconEvent.LOOKUP_SAFE
+    assert player.notify_lab_lookup("danger") is EarconEvent.LOOKUP_DANGER
+    assert (
+        player.notify_lab_lookup("safe", has_incompatibility=True)
+        is EarconEvent.INCOMPATIBILITY_ALERT
+    )
+    assert (
+        player.notify_lab_lookup("danger", has_incompatibility=True)
+        is EarconEvent.INCOMPATIBILITY_ALERT
+    )
+    assert backend.events == [
+        EarconEvent.LOOKUP_SAFE,
+        EarconEvent.LOOKUP_SAFE,
+        EarconEvent.LOOKUP_DANGER,
+        EarconEvent.INCOMPATIBILITY_ALERT,
+        EarconEvent.INCOMPATIBILITY_ALERT,
+    ]
+
+    player.set_enabled(False)
+    assert player.notify_lab_lookup("danger", has_incompatibility=True) is None
+    assert len(backend.events) == 5

@@ -70,7 +70,11 @@ from airwriting.interaction.state_machine import (
 from airwriting.recognition.base import Prediction, Recognizer
 from airwriting.recognition.dollar_p import preprocess_sample_for_recognition
 from airwriting.recognition.factory import DEFAULT_MOBILENET_CHECKPOINT, create_recognizer
-from airwriting.ui.camera_view import CameraViewWidget, CommitConfirmationHud
+from airwriting.ui.camera_view import (
+    CameraViewWidget,
+    ChemicalDossierOverlay,
+    CommitConfirmationHud,
+)
 from airwriting.ui.data_collector import DataCollectorWidget
 from airwriting.ui.dwell_buttons import (
     DwellButtonController,
@@ -87,10 +91,14 @@ from airwriting.ui.experiment_runner import (
     normalize_participant_id_input,
 )
 from airwriting.ui.lab_lookup import (
+    MAX_SESSION_HISTORY,
+    IncompatibilityAlert,
     LabCatalog,
+    LabDossierTab,
     LabLookupDwellController,
     LabLookupPanel,
     LabSampleRecord,
+    check_incompatibility,
 )
 from airwriting.ui.theme import build_app_stylesheet
 from airwriting.ui.threshold_panel import DemoMechanismId, ThresholdPanel, get_mechanism_guide
@@ -193,6 +201,11 @@ class MainWindow(QMainWindow):
         self._lab_dwell: LabLookupDwellController = (
             lab_dwell_controller if lab_dwell_controller is not None else LabLookupDwellController()
         )
+        self._active_dossier_record: LabSampleRecord | None = None
+        self._active_dossier_tab: LabDossierTab = LabDossierTab.OVERVIEW
+        self._session_lookup_history: list[LabSampleRecord] = []
+        self._active_incompatibilities: tuple[IncompatibilityAlert, ...] = ()
+        self._xai_auto_collapsed_for_dossier: bool = False
         self._custom_recognizer_injected: bool = recognizer is not None
         self._recognizer: Recognizer | None = recognizer
         self._recognizer_factory: Callable[[AppConfig], Recognizer] = (
@@ -228,6 +241,7 @@ class MainWindow(QMainWindow):
         self._camera_view.dwell_button_clicked.connect(self._handle_dwell_action)
         self._camera_view.top3_candidate_clicked.connect(self.select_prediction_rank)
         self._camera_view.lab_suggestion_clicked.connect(self.select_lab_suggestion)
+        self._camera_view.lab_tab_clicked.connect(self.select_lab_dossier_tab)
         self._camera_view.lab_new_lookup_clicked.connect(self.start_new_lab_lookup)
         self._camera_view.lab_copy_clicked.connect(self.copy_text_to_clipboard)
         self._camera_view.retry_camera_clicked.connect(self.start_camera)
@@ -325,6 +339,9 @@ class MainWindow(QMainWindow):
         self.settings_toggle_button.setCheckable(True)
         self.settings_toggle_button.setChecked(False)
         self.settings_toggle_button.toggled.connect(self._set_threshold_panel_visible)
+
+        self.clear_history_button = QPushButton("Xóa nhật ký phiên", parent=self)
+        self.clear_history_button.clicked.connect(self.clear_lab_history)
 
         self.mobilenet_model_button = QPushButton("MobileNetV3", parent=self)
         self.dollar_p_model_button = QPushButton("$P", parent=self)
@@ -449,7 +466,7 @@ class MainWindow(QMainWindow):
         self._undo_shortcut.activated.connect(self.undo_last_stroke)
 
         self._clear_shortcut = QShortcut(QKeySequence("Escape"), self)
-        self._clear_shortcut.activated.connect(self.clear_canvas)
+        self._clear_shortcut.activated.connect(self._handle_escape_shortcut)
 
         self._backspace_shortcut = QShortcut(QKeySequence("Backspace"), self)
         self._backspace_shortcut.activated.connect(self.backspace_character)
@@ -524,6 +541,7 @@ class MainWindow(QMainWindow):
         drawer_row_2.addWidget(model_label)
         drawer_row_2.addWidget(self.mobilenet_model_button)
         drawer_row_2.addWidget(self.dollar_p_model_button)
+        drawer_row_2.addWidget(self.clear_history_button)
         drawer_row_2.addStretch(1)
 
         drawer_layout.addLayout(drawer_row_1)
@@ -704,6 +722,26 @@ class MainWindow(QMainWindow):
         return self._lab_dwell
 
     @property
+    def active_dossier_record(self) -> LabSampleRecord | None:
+        """Currently open Kiosk Chemical Dossier record, or None when closed."""
+        return self._active_dossier_record
+
+    @property
+    def active_dossier_tab(self) -> LabDossierTab:
+        """Currently selected Progressive Disclosure tab inside the Kiosk Dossier."""
+        return self._active_dossier_tab
+
+    @property
+    def session_lookup_history(self) -> tuple[LabSampleRecord, ...]:
+        """Up to 5 most recent unique chemical lookups in the current session."""
+        return tuple(self._session_lookup_history)
+
+    @property
+    def active_incompatibilities(self) -> tuple[IncompatibilityAlert, ...]:
+        """Cross-chemical incompatibility alerts detected against session history."""
+        return self._active_incompatibilities
+
+    @property
     def is_facilitator_drawer_open(self) -> bool:
         """Whether the collapsible Facilitator Drawer is currently expanded."""
         return self._facilitator_drawer_open
@@ -823,18 +861,69 @@ class MainWindow(QMainWindow):
         *,
         emit_found: bool = True,
         preserve_dwell_guard: bool = False,
+        force_open_code: str | None = None,
     ) -> None:
-        matched = self.lab_lookup_panel.set_query(text)
+        matched = self.lab_lookup_panel.set_query(text, force_open_code=force_open_code)
         self._sync_code_hud()
         if self._app_mode is not AppMode.DEMO:
             self._lab_dwell.clear()
             self._camera_view.set_lab_dwell_state(None)
+            self._camera_view.set_chemical_dossier(None)
             return
+
+        should_open = matched is not None and self.lab_lookup_panel.should_open_dossier
+        if should_open and matched is not None:
+            if emit_found:
+                self._session_lookup_history = [
+                    matched,
+                    *[item for item in self._session_lookup_history if item.code != matched.code],
+                ][:MAX_SESSION_HISTORY]
+            alerts = check_incompatibility(matched, self._session_lookup_history)
+            if (
+                self._active_dossier_record is None
+                or self._active_dossier_record.code != matched.code
+            ):
+                self._active_dossier_tab = LabDossierTab.OVERVIEW
+            self._active_dossier_record = matched
+            self._active_incompatibilities = alerts
+            self.lab_lookup_panel.set_session_history(self._session_lookup_history, alerts)
+            self._camera_view.set_chemical_dossier(
+                ChemicalDossierOverlay(
+                    record=matched,
+                    active_tab=self._active_dossier_tab,
+                    incompatibilities=alerts,
+                )
+            )
+            lab_idle = self._lab_dwell.set_dossier_tabs(active_tab=self._active_dossier_tab)
+            self._camera_view.set_lab_dwell_state(lab_idle)
+            if self.xai_panel.is_expanded:
+                self.xai_panel.set_expanded(False)
+                self._xai_auto_collapsed_for_dossier = True
+            if emit_found:
+                self.lab_sample_found.emit(matched)
+                self._earcon_player.notify_lab_lookup(
+                    matched.hazard_level,
+                    has_incompatibility=bool(alerts),
+                )
+            return
+
+        self._active_dossier_record = None
+        self._active_incompatibilities = ()
+        self._camera_view.set_chemical_dossier(None)
+        self.lab_lookup_panel.set_session_history(self._session_lookup_history, ())
+        if (
+            self._xai_auto_collapsed_for_dossier
+            and bool(text.strip())
+            and not self.xai_panel.is_expanded
+        ):
+            self.xai_panel.set_expanded(True)
+            self._xai_auto_collapsed_for_dossier = False
 
         if self.lab_lookup_panel.suggestions:
             lab_idle = self._lab_dwell.set_suggestions(
                 self.lab_lookup_panel.suggestions,
                 include_copy=bool(text.strip()),
+                exact_match_code=(matched.code if matched is not None else None),
             )
             self._camera_view.set_lab_dwell_state(lab_idle)
         elif bool(text.strip()):
@@ -847,8 +936,55 @@ class MainWindow(QMainWindow):
             self._lab_dwell.clear(preserve_post_trigger_guard=preserve_dwell_guard)
             self._camera_view.set_lab_dwell_state(None)
 
-        if emit_found and matched is not None:
-            self.lab_sample_found.emit(matched)
+    def select_lab_dossier_tab(self, tab: LabDossierTab | str) -> bool:
+        """Switch the active Progressive Disclosure tab inside the open Kiosk Dossier."""
+        if self._app_mode is not AppMode.DEMO or self._active_dossier_record is None:
+            return False
+        resolved = tab if isinstance(tab, LabDossierTab) else LabDossierTab(tab)
+        self._active_dossier_tab = resolved
+        lab_idle = self._lab_dwell.set_active_tab(resolved)
+        self._camera_view.set_lab_dwell_state(lab_idle)
+        self._camera_view.set_chemical_dossier(
+            ChemicalDossierOverlay(
+                record=self._active_dossier_record,
+                active_tab=resolved,
+                incompatibilities=self._active_incompatibilities,
+            )
+        )
+        return True
+
+    def cycle_lab_dossier_tab(self) -> bool:
+        """Cycle through Overview -> Safety -> First Aid tabs on the open Kiosk Dossier."""
+        if self._app_mode is not AppMode.DEMO or self._active_dossier_record is None:
+            return False
+        order = (LabDossierTab.OVERVIEW, LabDossierTab.SAFETY, LabDossierTab.FIRST_AID)
+        next_idx = (order.index(self._active_dossier_tab) + 1) % len(order)
+        return self.select_lab_dossier_tab(order[next_idx])
+
+    def clear_lab_history(self) -> None:
+        """Clear recent chemical lookup history and refresh active incompatibility state."""
+        self._session_lookup_history = []
+        self._active_incompatibilities = ()
+        self.lab_lookup_panel.set_session_history((), ())
+        if self._app_mode is AppMode.DEMO and self._active_dossier_record is not None:
+            self._camera_view.set_chemical_dossier(
+                ChemicalDossierOverlay(
+                    record=self._active_dossier_record,
+                    active_tab=self._active_dossier_tab,
+                    incompatibilities=(),
+                )
+            )
+        self._show_feedback("Đã xóa nhật ký tra cứu phiên")
+
+    def _handle_escape_shortcut(self) -> None:
+        snap = self._interaction_snapshot
+        if snap is not None and (snap.active_stroke or snap.completed_strokes):
+            self.clear_canvas()
+            return
+        if self._app_mode is AppMode.DEMO and self._active_dossier_record is not None:
+            self.start_new_lab_lookup()
+            return
+        self.clear_canvas()
 
     def _clear_canvas_strokes(self) -> None:
         if self._interaction_mechanism is None:
@@ -869,7 +1005,7 @@ class MainWindow(QMainWindow):
             self._publish_interaction_snapshot(cleared)
 
     def select_lab_suggestion(self, code: str) -> LabSampleRecord | None:
-        """Auto-fill a 4-char lab sample code from Autocomplete and open its result card."""
+        """Auto-fill a selected lab catalog code from Autocomplete and open its dossier."""
         if self._app_mode is not AppMode.DEMO:
             return None
         record = self._lab_catalog.lookup_exact(code)
@@ -880,7 +1016,8 @@ class MainWindow(QMainWindow):
         self._clear_canvas_strokes()
         self._text_buffer.clear()
         self._text_buffer.append(record.code)
-        self._sync_output_text()
+        self._sync_lab_lookup(record.code, emit_found=True, force_open_code=record.code)
+        self.text_changed.emit(record.code)
         self._show_feedback(f"Đã chọn mã mẫu: {record.code}")
         return record
 
@@ -898,6 +1035,9 @@ class MainWindow(QMainWindow):
             self._sync_lab_lookup("", emit_found=False, preserve_dwell_guard=preserve_dwell_guard)
         self._clear_canvas_strokes()
         self.xai_panel.clear()
+        if self._xai_auto_collapsed_for_dossier and not self.xai_panel.is_expanded:
+            self.xai_panel.set_expanded(True)
+            self._xai_auto_collapsed_for_dossier = False
         self._show_feedback("Sẵn sàng tra mã mới")
 
     def set_recognizer(self, recognizer: Recognizer | None) -> None:
@@ -1375,6 +1515,7 @@ class MainWindow(QMainWindow):
             self._camera_view.set_fatigue_banner("")
             self._lab_dwell.clear()
             self._camera_view.set_lab_dwell_state(None)
+            self._camera_view.set_chemical_dossier(None)
             self._camera_view.set_dwell_button_state(None)
         self._mode_stack.setCurrentWidget(
             {
@@ -1800,6 +1941,8 @@ class MainWindow(QMainWindow):
             self.lab_lookup_panel.set_dwell_progress(lab_hovered_id, lab_progress)
             if lab_state.triggered_code is not None:
                 self.select_lab_suggestion(lab_state.triggered_code)
+            elif lab_state.triggered_tab is not None:
+                self.select_lab_dossier_tab(lab_state.triggered_tab)
             elif lab_state.triggered_copy:
                 self.copy_text_to_clipboard()
             elif lab_state.triggered_new_lookup:
@@ -1817,11 +1960,16 @@ class MainWindow(QMainWindow):
             and self._experiment_session.state in (RunnerState.WARM_UP, RunnerState.FORMAL_CODES)
             and not self._experiment_session.awaiting_rewrite
         )
+        dossier_open = self._app_mode is AppMode.DEMO and self._active_dossier_record is not None
         snapshot = self._interaction_mechanism.update(
             result,
             timestamp_s=result.timestamp,
             suppress_ink=(
-                dwell_suppress or top3_suppress or lab_suppress or not runner_ink_enabled
+                dwell_suppress
+                or top3_suppress
+                or lab_suppress
+                or dossier_open
+                or not runner_ink_enabled
             ),
         )
         if snapshot.state is InteractionState.INKING:
@@ -1860,6 +2008,7 @@ class MainWindow(QMainWindow):
         self._invalidate_last_replacement()
         self._lab_dwell.clear()
         self._camera_view.set_lab_dwell_state(None)
+        self._camera_view.set_chemical_dossier(None)
         self.lab_lookup_panel.set_dwell_progress(None, 0.0)
         self._camera_view.set_status_message("Đang kết nối webcam...")
         if self._app_mode is AppMode.DEMO:
@@ -1919,6 +2068,7 @@ class MainWindow(QMainWindow):
         self._invalidate_last_replacement()
         self._lab_dwell.clear()
         self._camera_view.set_lab_dwell_state(None)
+        self._camera_view.set_chemical_dossier(None)
         self.lab_lookup_panel.set_dwell_progress(None, 0.0)
 
     def _set_tracking_result(self, result: TrackingResult | None) -> None:
@@ -1966,6 +2116,7 @@ class MainWindow(QMainWindow):
         self._invalidate_last_replacement()
         self._lab_dwell.clear()
         self._camera_view.set_lab_dwell_state(None)
+        self._camera_view.set_chemical_dossier(None)
         self.lab_lookup_panel.set_dwell_progress(None, 0.0)
         self._camera_view.set_status_message(message, show_retry=True)
 
@@ -2058,6 +2209,17 @@ class MainWindow(QMainWindow):
             return False
         if isinstance(watched, (QLineEdit, QPlainTextEdit)) and not watched.isReadOnly():
             return False
+        if (
+            self._app_mode is AppMode.DEMO
+            and self._active_dossier_record is not None
+            and isinstance(event, QKeyEvent)
+            and event.type() is QEvent.Type.KeyPress
+            and not event.isAutoRepeat()
+            and event.key() == Qt.Key.Key_Tab
+        ):
+            self.cycle_lab_dossier_tab()
+            event.accept()
+            return True
         if isinstance(event, QKeyEvent):
             if (
                 event.type() is QEvent.Type.KeyPress

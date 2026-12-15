@@ -44,7 +44,7 @@ Tại trạm tra cứu đặt cạnh tủ hút khí độc hoặc khu vực cân
 ### 1.3. Kịch bản sử dụng End-to-End (`Demo Mode`)
 1. **Hạ/nhấc bút theo Pinch-to-Ink tự nhiên**: Người dùng giơ tay trong **Active ROI**, **chụm ngón cái + ngón trỏ** để hạ bút, **mở nhẹ** để nhấc bút (Hover an toàn).
 2. **Tự chốt không mỏi tay**: Sau khi nhấc bút, ngưng **~0.95s** (hiển thị vòng đếm ngược màu vàng) hoặc **hạ tay ra ngoài khung ROI** để chốt ký tự ngay lập tức (vẫn hỗ trợ xòe 5 ngón ~0.45s để chốt nhanh tùy chọn).
-3. **Sửa sai & Tra cứu nhanh không chạm**: Chọn **Top-3 ứng viên** ở đáy khung hoặc chọn **Autocomplete 24 mã Lab** (`config/lab_catalog.json`) ở vành đai ngoài → mở **Thẻ Kiosk An toàn & SOP** phân màu 3 mức (`● AN TOÀN` / `▲ LƯU Ý` / `🔴 NGUY HIỂM`) kèm PPE bắt buộc, vị trí tủ và thao tác nhanh.
+3. **Tra cứu hóa chất theo mã/tên & Hồ sơ Kiosk 3 tầng không chạm**: Viết mã (`H2SO4`, `ETH96`), công thức (`HCL`, `NAOH`) hoặc tên hóa chất không dấu (`ACETONE`, `METHANOL`) kèm chịu lỗi nhận diện mờ (`0↔O`, `1↔I`, `5↔S`) và phân giải tiền tố trùng (`H2O` vs `H2O2`). Khi khớp hóa chất, **Hồ sơ an toàn Kiosk** tự xổ nổi bật ngay trong vùng ROI với 3 tab không chạm (*Progressive Disclosure*: `1. Tổng quan` · `2. An toàn` · `3. Sơ cứu`), phân màu 3 mức (`● AN TOÀN` / `▲ LƯU Ý` / `🔴 NGUY HIỂM`), nhãn GHS, **Nhật ký phiên & Cảnh báo tương kỵ chéo** (vd `HCL1M + NAOH1M`, `HCL1M + NACLO`) và **âm báo đa mô thức theo mức nguy hại**.
 4. **Thích ứng thông minh (Adaptive HCI)**:
    - **Gorilla Arm Awareness**: Theo dõi thời gian giơ tay liên tục trong ROI; quá **25s** hiển thị nhắc nhở nhẹ nhàng *"Hạ tay nghỉ vài giây"* và tự đặt lại sau khi nghỉ **≥ 2.5s**.
    - **Interactive XAI & Confusion Memory**: Khung XAI mở sẵn mặc định để đối chiếu trực tiếp nét viết với mẫu chuẩn, phân tích chênh lệch số nét, độ khép vòng, tỷ lệ khung chữ và ghi nhớ cặp hay sửa trong phiên (ví dụ hay sửa `0 → O` từ 2 lần trở lên) để nhắc chỉnh tay đúng chỗ.
@@ -156,9 +156,9 @@ Mặc định chương trình mở ở **Demo Mode (Trạm tra cứu Lab)** vớ
   - **Chốt ký tự**: Ngưng **~0.95s** sau khi nhấc bút, hoặc **hạ tay ra ngoài khung ROI**, hoặc **xòe cả 5 ngón ~0.45s** để chốt nhanh.
 - **Thao tác không chạm ở vành đai ngoài ROI**:
   - **Vành đai trên**: 3 nút Dwell `Lùi nét` (`Khôi phục` trong 4s sau khi xóa), `Xóa chữ`, `Xóa mã` (giữ **~0.95s** để chống bấm nhầm).
-  - **Vành đai bên** (`Phải` khi thuận tay phải / `Trái` khi thuận tay trái): tối đa **3 gợi ý Autocomplete** từ `config/lab_catalog.json`, nút **`Sao chép`** và nút **`Tra mới`**.
+  - **Vành đai bên** (`Phải` khi thuận tay phải / `Trái` khi thuận tay trái): tối đa **3 gợi ý Autocomplete** (theo mã, tên/công thức hoặc gần đúng) từ `config/lab_catalog.json` (46 mục hóa chất & thiết bị Lab) và nút **`Sao chép`** / **`Tra mới`**; khi mở Hồ sơ Kiosk sẽ chuyển sang 3 nút đổi tab (`1. Tổng quan`, `2. An toàn`, `3. Sơ cứu`) + **`Tra mới`**.
   - **Vành đai đáy**: thanh **Top-3 ứng viên** nhận diện để chọn sửa nhanh khi điểm tự tin thấp.
-- **Phím tắt hỗ trợ (tùy chọn)**: `1` / `2` / `3` (chọn Top-3), `Ctrl+Z` (hoàn tác 1 nét), `Backspace` (xóa ký tự cuối), `Esc` (xóa chữ đang viết), `Ctrl+Shift+C` (sao chép mã), `Space` / `Enter` (nếu chuyển sang cơ chế đối chứng `M3`).
+- **Phím tắt hỗ trợ (tùy chọn)**: `1` / `2` / `3` (chọn Top-3), `Tab` (đổi vòng 3 tab khi đang mở Hồ sơ hóa chất), `Ctrl+Z` (hoàn tác 1 nét), `Backspace` (xóa ký tự cuối), `Esc` (xóa nét viết hoặc đóng Hồ sơ để tra mới), `Ctrl+Shift+C` (sao chép mã), `Space` / `Enter` (nếu chuyển sang cơ chế đối chứng `M3`). Có nút **`Xóa nhật ký phiên`** trong ngăn kéo `⚙ Điều phối` để đặt lại lịch sử kiểm tra tương kỵ.
 
 #### B. Chế độ `Thu thập mẫu` (`Data Collector`)
 - Ghi mẫu quỹ đạo JSON chuẩn hóa ROI theo mã người viết ẩn danh (`W01`, `W02`, ...) vào `data/raw/` (chỉ lưu tọa độ `(x, y, t)`, không lưu ảnh/video).
@@ -182,7 +182,7 @@ Mặc định chương trình mở ở **Demo Mode (Trạm tra cứu Lab)** vớ
 ```text
 config/
   default_config.json          # Tham số mặc định (36 ký tự 0–9/A–Z, 16 ký tự thực nghiệm, ROI, M1/M2/M3, mobilenet_v3)
-  lab_catalog.json             # Danh mục 24 mã Lab kèm hazard_level, ppe_required, quick_sop cho Demo Mode
+  lab_catalog.json             # Danh mục 46 mục (hóa chất + thiết bị Lab) kèm aliases, SDS rút gọn, GHS & nhóm tương kỵ cho Demo Mode
 models/
   mobilenet_v3_small.pt        # Checkpoint MobileNetV3-Small mặc định (chạy CPU, tracked sẵn trong Git)
 data/

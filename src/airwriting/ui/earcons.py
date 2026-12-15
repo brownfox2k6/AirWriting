@@ -14,11 +14,14 @@ _AMPLITUDE = 0.45
 
 
 class EarconEvent(StrEnum):
-    """The three user-facing interaction sounds."""
+    """User-facing interaction and chemical lookup hazard audio cues."""
 
     PEN_DOWN = "pen_down"
     PEN_UP = "pen_up"
     COMMIT = "commit"
+    LOOKUP_SAFE = "lookup_safe"
+    LOOKUP_DANGER = "lookup_danger"
+    INCOMPATIBILITY_ALERT = "incompatibility_alert"
 
 
 class AudioBackend(Protocol):
@@ -113,17 +116,28 @@ class EarconPlayer:
         if sample_rate <= 0:
             raise ValueError("sample_rate must be positive")
 
+        duration_s: float
+        frequencies: tuple[float, ...]
         duration_s, frequencies = {
             EarconEvent.PEN_DOWN: (0.06, (220.0,)),
             EarconEvent.PEN_UP: (0.06, (660.0,)),
             EarconEvent.COMMIT: (0.10, (523.25, 783.99)),
+            EarconEvent.LOOKUP_SAFE: (0.14, (587.33, 880.0)),
+            EarconEvent.LOOKUP_DANGER: (0.18, (440.0, 330.0, 440.0)),
+            EarconEvent.INCOMPATIBILITY_ALERT: (0.24, (880.0, 622.25, 880.0, 622.25)),
         }[event]
         sample_count = round(duration_s * sample_rate)
         times = np.arange(sample_count, dtype=np.float64) / sample_rate
         if len(frequencies) == 1:
             frequency_track = np.full(sample_count, frequencies[0], dtype=np.float64)
-        else:
+        elif len(frequencies) == 2:
             frequency_track = np.where(times < duration_s / 2, frequencies[0], frequencies[1])
+        else:
+            segment_indices = np.minimum(
+                len(frequencies) - 1,
+                np.floor(times / duration_s * len(frequencies)).astype(np.int64),
+            )
+            frequency_track = np.asarray(frequencies, dtype=np.float64)[segment_indices]
         phase_steps = 2.0 * np.pi * frequency_track / sample_rate
         phase = np.cumsum(phase_steps) - phase_steps
         attack_s = min(0.008, duration_s / 4)
@@ -160,7 +174,13 @@ class EarconPlayer:
         elif next_state is InteractionState.COMMITTED:
             event = EarconEvent.COMMIT
 
-        if event is None or not self._enabled or self._backend_failed:
+        if event is None:
+            return None
+        return self.play_event(event)
+
+    def play_event(self, event: EarconEvent) -> EarconEvent | None:
+        """Play one ``EarconEvent`` asynchronously if audio is enabled and healthy."""
+        if not self._enabled or self._backend_failed:
             return None
 
         try:
@@ -169,3 +189,18 @@ class EarconPlayer:
             self._backend_failed = True
             return None
         return event
+
+    def notify_lab_lookup(
+        self,
+        hazard_level: str,
+        *,
+        has_incompatibility: bool = False,
+    ) -> EarconEvent | None:
+        """Play a multimodal hazard earcon for a chemical lookup or incompatibility alert."""
+        if has_incompatibility:
+            event = EarconEvent.INCOMPATIBILITY_ALERT
+        elif hazard_level == "danger":
+            event = EarconEvent.LOOKUP_DANGER
+        else:
+            event = EarconEvent.LOOKUP_SAFE
+        return self.play_event(event)

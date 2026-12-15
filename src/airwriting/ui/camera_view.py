@@ -38,8 +38,13 @@ from airwriting.ui.dwell_buttons import (
 )
 from airwriting.ui.lab_lookup import (
     LAB_COPY_BUTTON_ID,
+    LAB_DOSSIER_TAB_SLOTS,
     LAB_NEW_LOOKUP_BUTTON_ID,
+    LAB_TAB_BY_ID,
+    IncompatibilityAlert,
+    LabDossierTab,
     LabLookupDwellState,
+    LabSampleRecord,
 )
 from airwriting.ui.visual_feedback import (
     compute_cursor_badge_rect,
@@ -61,6 +66,15 @@ class CommitConfirmationHud:
 
 
 @dataclass(frozen=True)
+class ChemicalDossierOverlay:
+    """Touchless Kiosk chemical safety dossier rendered inside the Active ROI."""
+
+    record: LabSampleRecord
+    active_tab: LabDossierTab = LabDossierTab.OVERVIEW
+    incompatibilities: tuple[IncompatibilityAlert, ...] = ()
+
+
+@dataclass(frozen=True)
 class ExperimentTargetHud:
     """Focused participant HUD overlaid in the top margin during Experiment Runner trials."""
 
@@ -78,6 +92,7 @@ class CameraViewWidget(QWidget):
     dwell_button_clicked = pyqtSignal(str, arguments=["button_id"])
     top3_candidate_clicked = pyqtSignal(int, arguments=["rank_index"])
     lab_suggestion_clicked = pyqtSignal(str, arguments=["code"])
+    lab_tab_clicked = pyqtSignal(str, arguments=["tab_id"])
     lab_new_lookup_clicked = pyqtSignal(arguments=[])
     lab_copy_clicked = pyqtSignal(arguments=[])
     retry_camera_clicked = pyqtSignal(arguments=[])
@@ -101,6 +116,7 @@ class CameraViewWidget(QWidget):
         self._hud_code_text: str | None = None
         self._hud_code_status: Literal["idle", "matched", "not_found"] = "idle"
         self._commit_confirmation: CommitConfirmationHud | None = None
+        self._chemical_dossier: ChemicalDossierOverlay | None = None
         self._experiment_hud: ExperimentTargetHud | None = None
         self._hand_distance: HandDistanceStatus = HandDistanceStatus.UNKNOWN
         self._onboarding_title: str = ""
@@ -175,6 +191,10 @@ class CameraViewWidget(QWidget):
         return self._commit_confirmation
 
     @property
+    def chemical_dossier(self) -> ChemicalDossierOverlay | None:
+        return self._chemical_dossier
+
+    @property
     def experiment_hud(self) -> ExperimentTargetHud | None:
         return self._experiment_hud
 
@@ -197,7 +217,11 @@ class CameraViewWidget(QWidget):
     @property
     def is_onboarding_visible(self) -> bool:
         """Return True in Demo Mode when hand is outside ROI and canvas has no strokes."""
-        if self._frame is None or self._experiment_hud is not None:
+        if (
+            self._frame is None
+            or self._experiment_hud is not None
+            or self._chemical_dossier is not None
+        ):
             return False
         if self._dwell_button_state is None:
             return False
@@ -301,6 +325,11 @@ class CameraViewWidget(QWidget):
         self._commit_confirmation = hud
         self.update()
 
+    def set_chemical_dossier(self, dossier: ChemicalDossierOverlay | None) -> None:
+        """Show or clear the Kiosk chemical safety dossier overlay inside the Active ROI."""
+        self._chemical_dossier = dossier
+        self.update()
+
     def set_experiment_hud(self, hud: ExperimentTargetHud | None) -> None:
         """Show or clear the focused participant target HUD in Experiment Runner."""
         self._experiment_hud = hud
@@ -337,6 +366,7 @@ class CameraViewWidget(QWidget):
         self._feedback_banner = ""
         self._fatigue_banner = ""
         self._commit_confirmation = None
+        self._chemical_dossier = None
         self._last_cursor_badge_rect = None
         self._status_message = message
         self.retry_camera_button.setVisible(bool(show_retry))
@@ -442,6 +472,16 @@ class CameraViewWidget(QWidget):
         )
         return ROIRect(x=rect.x(), y=rect.y(), width=rect.width(), height=rect.height())
 
+    def chemical_dossier_rect(self) -> ROIRect | None:
+        """Return widget pixel bounds for the open Kiosk chemical dossier overlay, or None."""
+        if self._chemical_dossier is None:
+            return None
+        r_rect = self.active_roi_rect()
+        if r_rect is None:
+            return None
+        rect = self._compute_chemical_dossier_rect(r_rect)
+        return ROIRect(x=rect.x(), y=rect.y(), width=rect.width(), height=rect.height())
+
     def cursor_widget_pos(self) -> tuple[int, int] | None:
         """Return widget pixel `(x, y)` of the hover cursor when in `State 1`, else None."""
         v_rect = self.video_rect()
@@ -487,6 +527,8 @@ class CameraViewWidget(QWidget):
                                 self.lab_new_lookup_clicked.emit()
                             elif region.button_id == LAB_COPY_BUTTON_ID:
                                 self.lab_copy_clicked.emit()
+                            elif region.button_id in LAB_TAB_BY_ID:
+                                self.lab_tab_clicked.emit(LAB_TAB_BY_ID[region.button_id].value)
                             elif idx < len(self._lab_dwell_state.suggestions):
                                 self.lab_suggestion_clicked.emit(
                                     self._lab_dwell_state.suggestions[idx].code
@@ -527,10 +569,20 @@ class CameraViewWidget(QWidget):
                     highlight_alternatives=self._top3_dwell_state.low_confidence,
                 )
             if self._lab_dwell_state is not None and self._lab_dwell_state.button_state is not None:
+                dossier_selected_idx: int | None = None
+                if (
+                    self._lab_dwell_state.is_dossier_mode
+                    and self._lab_dwell_state.active_tab is not None
+                ):
+                    for idx, region in enumerate(self._lab_dwell_state.button_state.regions):
+                        if LAB_TAB_BY_ID.get(region.button_id) == self._lab_dwell_state.active_tab:
+                            dossier_selected_idx = idx
+                            break
                 self._draw_dwell_buttons(
                     painter,
                     v_rect,
                     self._lab_dwell_state.button_state,
+                    selected_index=dossier_selected_idx,
                 )
 
             if self.is_onboarding_visible:
@@ -538,6 +590,11 @@ class CameraViewWidget(QWidget):
 
             if self._interaction_snapshot is not None:
                 self._draw_interaction_strokes(painter, v_rect, self._interaction_snapshot)
+
+            if self._chemical_dossier is not None:
+                self._draw_chemical_dossier(painter, r_rect, self._chemical_dossier)
+
+            if self._interaction_snapshot is not None:
                 self._draw_interaction_cursor(painter, v_rect, r_rect, self._interaction_snapshot)
             else:
                 self._draw_hover_cursor(painter, v_rect, r_rect)
@@ -677,6 +734,402 @@ class CameraViewWidget(QWidget):
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
                 region.label,
             )
+
+    @staticmethod
+    def _compute_chemical_dossier_rect(roi_rect: ROIRect) -> QRect:
+        pad = 6 if (roi_rect.width >= 200 and roi_rect.height >= 160) else 2
+        return QRect(
+            roi_rect.x + pad,
+            roi_rect.y + pad,
+            max(120, roi_rect.width - 2 * pad),
+            max(100, roi_rect.height - 2 * pad),
+        )
+
+    @staticmethod
+    def _draw_dossier_section_box(
+        painter: QPainter,
+        *,
+        x: int,
+        y: int,
+        width: int,
+        max_y: int,
+        title: str,
+        body: str,
+        bg: QColor,
+        border: QColor,
+        title_color: QColor,
+        body_color: QColor,
+        title_font: QFont,
+        body_font: QFont,
+        pad_x: int = 10,
+        pad_y: int = 5,
+    ) -> int:
+        if y + 26 > max_y:
+            return y
+        title_metrics = QFontMetrics(title_font)
+        body_metrics = QFontMetrics(body_font)
+        text_w = max(60, width - 2 * pad_x)
+        title_h = title_metrics.height()
+        flags = int(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap
+        )
+        body_bounds = body_metrics.boundingRect(
+            QRect(0, 0, text_w, max(20, max_y - y)), flags, body
+        )
+        needed_h = pad_y * 2 + title_h + 2 + body_bounds.height()
+        avail_h = max(24, max_y - y)
+        box_h = min(avail_h, needed_h)
+        box = QRect(x, y, width, box_h)
+
+        painter.setBrush(bg)
+        painter.setPen(QPen(border, 1.3))
+        painter.drawRoundedRect(box, 7, 7)
+
+        painter.setFont(title_font)
+        painter.setPen(title_color)
+        painter.drawText(
+            QRect(x + pad_x, y + pad_y, text_w, title_h + 2),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            title,
+        )
+
+        body_top = y + pad_y + title_h + 2
+        body_h = max(12, box.bottom() - pad_y - body_top + 1)
+        painter.setFont(body_font)
+        painter.setPen(body_color)
+        painter.drawText(QRect(x + pad_x, body_top, text_w, body_h), flags, body)
+        return box.bottom() + 6
+
+    def _draw_chemical_dossier(
+        self,
+        painter: QPainter,
+        roi_rect: ROIRect,
+        dossier: ChemicalDossierOverlay,
+    ) -> None:
+        """Render the large-type Kiosk chemical safety dossier inside the Active ROI."""
+        rec = dossier.record
+        card = self._compute_chemical_dossier_rect(roi_rect)
+        compact = card.height() < 330 or card.width() < 360
+
+        hazard_styles: dict[str, tuple[QColor, str, QColor, QColor]] = {
+            "danger": (
+                QColor(239, 68, 68),
+                "🔴 NGUY HIỂM",
+                QColor(153, 27, 27),
+                QColor(254, 202, 202),
+            ),
+            "caution": (
+                QColor(245, 158, 11),
+                "▲ LƯU Ý",
+                QColor(120, 53, 15),
+                QColor(253, 230, 138),
+            ),
+            "safe": (
+                QColor(16, 214, 146),
+                "● AN TOÀN",
+                QColor(6, 95, 70),
+                QColor(167, 243, 208),
+            ),
+        }
+        accent, badge_text, badge_bg, badge_fg = hazard_styles.get(
+            rec.hazard_level,
+            hazard_styles["caution"],
+        )
+
+        painter.save()
+        painter.setClipRect(card)
+        painter.setBrush(QColor(11, 18, 34, 238))
+        painter.setPen(QPen(accent, 2.4))
+        painter.drawRoundedRect(card, 10, 10)
+
+        margin_x = 10 if compact else 14
+        inner_w = max(80, card.width() - 2 * margin_x)
+        x0 = card.left() + margin_x
+        y = card.top() + (8 if compact else 12)
+        footer_h = 16 if compact else 20
+        content_bottom = card.bottom() - footer_h - 4
+
+        # 1. Pinned Header: Code + Formula + Hazard Pill
+        code_font = QFont()
+        code_font.setPointSize(11 if compact else 14)
+        code_font.setBold(True)
+        badge_font = QFont()
+        badge_font.setPointSize(8 if compact else 9)
+        badge_font.setBold(True)
+
+        badge_metrics = QFontMetrics(badge_font)
+        badge_w = min(inner_w // 2, badge_metrics.horizontalAdvance(badge_text) + 16)
+        badge_h = 20 if compact else 24
+        badge_rect = QRect(x0 + inner_w - badge_w, y, badge_w, badge_h)
+        painter.setBrush(badge_bg)
+        painter.setPen(QPen(accent, 1.3))
+        painter.drawRoundedRect(badge_rect, 10, 10)
+        painter.setFont(badge_font)
+        painter.setPen(badge_fg)
+        painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
+
+        title_code = (
+            f"{rec.code} · {rec.formula}" if rec.formula and rec.formula != "—" else rec.code
+        )
+        code_metrics = QFontMetrics(code_font)
+        code_w = max(40, inner_w - badge_w - 8)
+        elided_code = code_metrics.elidedText(title_code, Qt.TextElideMode.ElideRight, code_w)
+        painter.setFont(code_font)
+        painter.setPen(
+            QColor(110, 231, 183) if rec.hazard_level == "safe" else QColor(248, 250, 252)
+        )
+        painter.drawText(
+            QRect(x0, y, code_w, badge_h),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            elided_code,
+        )
+        y += badge_h + (4 if compact else 6)
+
+        # 2. Chemical Name
+        name_font = QFont()
+        name_font.setPointSize(10 if compact else 12)
+        name_font.setBold(True)
+        name_metrics = QFontMetrics(name_font)
+        name_flags = int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap)
+        name_bounds = name_metrics.boundingRect(QRect(0, 0, inner_w, 60), name_flags, rec.name)
+        name_h = min(40 if compact else 48, max(name_metrics.height(), name_bounds.height()))
+        painter.setFont(name_font)
+        painter.setPen(QColor(248, 250, 252))
+        painter.drawText(QRect(x0, y, inner_w, name_h), name_flags, rec.name)
+        y += name_h + (4 if compact else 6)
+
+        # 3. GHS Hazard Chips (if any)
+        if rec.ghs_hazards and y + 22 < content_bottom:
+            chip_font = QFont()
+            chip_font.setPointSize(8 if compact else 9)
+            chip_font.setBold(True)
+            chip_metrics = QFontMetrics(chip_font)
+            painter.setFont(chip_font)
+            cx = x0
+            chip_h = 18 if compact else 20
+            for hazard_tag in rec.ghs_hazards[:3]:
+                cw = chip_metrics.horizontalAdvance(hazard_tag) + 12
+                if cx + cw > x0 + inner_w:
+                    break
+                chip_rect = QRect(cx, y, cw, chip_h)
+                painter.setBrush(QColor(69, 26, 3, 220))
+                painter.setPen(QPen(QColor(245, 158, 11, 200), 1.0))
+                painter.drawRoundedRect(chip_rect, 6, 6)
+                painter.setPen(QColor(253, 230, 138))
+                painter.drawText(chip_rect, Qt.AlignmentFlag.AlignCenter, hazard_tag)
+                cx += cw + 5
+            y += chip_h + (4 if compact else 6)
+
+        # 4. Pinned Cross-Chemical Incompatibility Banner (visible on all 3 tabs!)
+        if dossier.incompatibilities and y + 36 < content_bottom:
+            other_codes = ", ".join(alert.other_code for alert in dossier.incompatibilities)
+            sec_title = QFont()
+            sec_title.setPointSize(8 if compact else 9)
+            sec_title.setBold(True)
+            sec_body = QFont()
+            sec_body.setPointSize(8 if compact else 9)
+            sec_body.setBold(True)
+            y = self._draw_dossier_section_box(
+                painter,
+                x=x0,
+                y=y,
+                width=inner_w,
+                max_y=content_bottom - 30,
+                title=f"⚠ CẢNH BÁO TƯƠNG KỴ VỚI {other_codes}",
+                body=dossier.incompatibilities[0].reason,
+                bg=QColor(69, 10, 10, 238),
+                border=QColor(239, 68, 68),
+                title_color=QColor(254, 202, 202),
+                body_color=QColor(254, 242, 242),
+                title_font=sec_title,
+                body_font=sec_body,
+                pad_x=8,
+                pad_y=4,
+            )
+
+        # 5. Tab Indicator Strip mirroring the outer-belt Dwell buttons
+        tab_strip_h = 22 if compact else 26
+        if y + tab_strip_h < content_bottom:
+            tab_font = QFont()
+            tab_font.setPointSize(8 if compact else 9)
+            tab_font.setBold(True)
+            painter.setFont(tab_font)
+            gap = 6
+            tab_w = max(40, (inner_w - 2 * gap) // 3)
+            for idx, (_slot_id, tab, label, _ymin, _ymax) in enumerate(LAB_DOSSIER_TAB_SLOTS):
+                tx = x0 + idx * (tab_w + gap)
+                trect = QRect(tx, y, tab_w, tab_strip_h)
+                is_active = dossier.active_tab == tab
+                if is_active:
+                    painter.setBrush(QColor(12, 74, 110, 235))
+                    painter.setPen(QPen(QColor(56, 189, 248), 1.6))
+                    painter.drawRoundedRect(trect, 6, 6)
+                    painter.setPen(QColor(248, 250, 252))
+                else:
+                    painter.setBrush(QColor(15, 23, 42, 195))
+                    painter.setPen(QPen(QColor(51, 65, 85), 1.0))
+                    painter.drawRoundedRect(trect, 6, 6)
+                    painter.setPen(QColor(148, 163, 184))
+                painter.drawText(trect, Qt.AlignmentFlag.AlignCenter, label)
+            y += tab_strip_h + (6 if compact else 8)
+
+        # 6. Active Tab Body (Progressive Disclosure)
+        section_title_font = QFont()
+        section_title_font.setPointSize(8 if compact else 9)
+        section_title_font.setBold(True)
+        section_body_font = QFont()
+        section_body_font.setPointSize(9 if compact else 10)
+
+        if dossier.active_tab is LabDossierTab.OVERVIEW:
+            y = self._draw_dossier_section_box(
+                painter,
+                x=x0,
+                y=y,
+                width=inner_w,
+                max_y=content_bottom,
+                title="📍 VỊ TRÍ LƯU TRỮ",
+                body=rec.location,
+                bg=QColor(6, 78, 59, 175),
+                border=QColor(16, 214, 146, 200),
+                title_color=QColor(167, 243, 208),
+                body_color=QColor(236, 253, 245),
+                title_font=section_title_font,
+                body_font=name_font,
+            )
+            meta_parts = [rec.category]
+            if rec.cas_number:
+                meta_parts.append(f"CAS: {rec.cas_number}")
+            if rec.molar_mass:
+                meta_parts.append(f"M: {rec.molar_mass}")
+            if rec.physical_state:
+                meta_parts.append(rec.physical_state)
+            y = self._draw_dossier_section_box(
+                painter,
+                x=x0,
+                y=y,
+                width=inner_w,
+                max_y=content_bottom,
+                title="ℹ THÔNG TIN HÓA CHẤT",
+                body=" · ".join(meta_parts),
+                bg=QColor(15, 23, 42, 220),
+                border=QColor(71, 85, 105),
+                title_color=QColor(148, 163, 184),
+                body_color=QColor(226, 232, 240),
+                title_font=section_title_font,
+                body_font=section_body_font,
+            )
+            self._draw_dossier_section_box(
+                painter,
+                x=x0,
+                y=y,
+                width=inner_w,
+                max_y=content_bottom,
+                title="🧤 PPE BẮT BUỘC",
+                body=rec.ppe_required or "Găng phòng Lab cơ bản · Kính bảo hộ",
+                bg=QColor(12, 74, 110, 170),
+                border=QColor(56, 189, 248, 210),
+                title_color=QColor(147, 197, 253),
+                body_color=QColor(240, 249, 255),
+                title_font=section_title_font,
+                body_font=section_body_font,
+            )
+        elif dossier.active_tab is LabDossierTab.SAFETY:
+            y = self._draw_dossier_section_box(
+                painter,
+                x=x0,
+                y=y,
+                width=inner_w,
+                max_y=content_bottom,
+                title="⚠ CẢNH BÁO AN TOÀN",
+                body=rec.safety_note,
+                bg=QColor(69, 26, 3, 210),
+                border=QColor(245, 158, 11, 210),
+                title_color=QColor(253, 230, 138),
+                body_color=QColor(254, 243, 199),
+                title_font=section_title_font,
+                body_font=section_body_font,
+            )
+            y = self._draw_dossier_section_box(
+                painter,
+                x=x0,
+                y=y,
+                width=inner_w,
+                max_y=content_bottom,
+                title="▸ THAO TÁC CHUẨN (SOP)",
+                body=rec.quick_sop or "Tuân thủ quy trình an toàn chuẩn phòng Lab.",
+                bg=QColor(15, 23, 42, 220),
+                border=QColor(56, 189, 248, 170),
+                title_color=QColor(125, 211, 252),
+                body_color=QColor(226, 232, 240),
+                title_font=section_title_font,
+                body_font=section_body_font,
+            )
+            storage_parts: list[str] = []
+            if rec.storage:
+                storage_parts.append(f"Bảo quản: {rec.storage}")
+            if rec.incompatible_with:
+                storage_parts.append(f"Tương kỵ: {rec.incompatible_with}")
+            if storage_parts:
+                self._draw_dossier_section_box(
+                    painter,
+                    x=x0,
+                    y=y,
+                    width=inner_w,
+                    max_y=content_bottom,
+                    title="⛔ BẢO QUẢN & TƯƠNG KỴ",
+                    body="\n".join(storage_parts),
+                    bg=QColor(30, 41, 59, 220),
+                    border=QColor(100, 116, 139),
+                    title_color=QColor(248, 113, 113),
+                    body_color=QColor(226, 232, 240),
+                    title_font=section_title_font,
+                    body_font=section_body_font,
+                )
+        else:
+            y = self._draw_dossier_section_box(
+                painter,
+                x=x0,
+                y=y,
+                width=inner_w,
+                max_y=content_bottom,
+                title="🚑 SƠ CỨU KHẨN CẤP",
+                body=rec.first_aid
+                or "Rửa sạch ngay bằng nước nhiều phút và báo phụ trách phòng Lab.",
+                bg=QColor(69, 10, 10, 215),
+                border=QColor(248, 113, 113, 210),
+                title_color=QColor(254, 202, 202),
+                body_color=QColor(254, 242, 242),
+                title_font=section_title_font,
+                body_font=section_body_font,
+            )
+            self._draw_dossier_section_box(
+                painter,
+                x=x0,
+                y=y,
+                width=inner_w,
+                max_y=content_bottom,
+                title="🧹 XỬ LÝ TRÀN ĐỔ & THẢI BỎ",
+                body=rec.spill_disposal
+                or "Cô lập khu vực tràn đổ, thấm bằng vật liệu trơ và thu gom đúng phân loại.",
+                bg=QColor(15, 23, 42, 220),
+                border=QColor(71, 85, 105),
+                title_color=QColor(148, 163, 184),
+                body_color=QColor(226, 232, 240),
+                title_font=section_title_font,
+                body_font=section_body_font,
+            )
+
+        # 7. Footer Hint
+        footer_font = QFont()
+        footer_font.setPointSize(7 if compact else 8)
+        painter.setFont(footer_font)
+        painter.setPen(QColor(148, 163, 184))
+        painter.drawText(
+            QRect(x0, card.bottom() - footer_h, inner_w, footer_h),
+            Qt.AlignmentFlag.AlignCenter,
+            "Giữ vành đai bên đổi mục / Tra mới · Tab: đổi mục · Esc: tra mới",
+        )
+        painter.restore()
 
     @staticmethod
     def _feedback_banner_font() -> QFont:

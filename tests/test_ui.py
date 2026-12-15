@@ -1274,7 +1274,7 @@ def test_main_window_touchless_dwell_buttons_undo_backspace_clear_all_and_suppre
     )
     actions: list[str] = []
     window.dwell_action_triggered.connect(actions.append)
-    window.append_character("ETH96")
+    window.append_character("ETH9")
 
     # Draw 2 strokes in the lower writing region (y >= 0.40)
     window.process_tracking_result(_track(0.20, 0.40, 0.00))
@@ -1303,21 +1303,21 @@ def test_main_window_touchless_dwell_buttons_undo_backspace_clear_all_and_suppre
     assert len(snap.completed_strokes) == 1
     assert snap.active_stroke == ()
 
-    # Dwell on context-smart Backspace while stroke #1 is on canvas -> clears stroke, keeps "ETH96"
+    # Dwell on context-smart Backspace while stroke #1 is on canvas -> clears stroke, keeps "ETH9"
     bx, by = _btn_center(1)
     window.process_tracking_result(_track(bx, by, 2.00))
     snap = window.process_tracking_result(_track(bx, by, 2.50))
     assert snap is not None
     assert snap.completed_strokes == ()
     assert snap.active_stroke == ()
-    assert window.output_text == "ETH96"
+    assert window.output_text == "ETH9"
 
-    # Exit top strip, then dwell on Backspace again when canvas is empty -> deletes '6' ("ETH9")
+    # Exit top strip, then dwell on Backspace again when canvas is empty -> deletes '9' ("ETH")
     window.process_tracking_result(_track(0.50, 0.50, 2.70))
     window.process_tracking_result(_track(bx, by, 2.80))
     window.process_tracking_result(_track(bx, by, 3.30))
-    assert window.output_text == "ETH9"
-    assert window.lab_lookup_panel.query_display_label.text() == "ETH9"
+    assert window.output_text == "ETH"
+    assert window.lab_lookup_panel.query_display_label.text() == "ETH"
 
     # Draw a new stroke, then dwell on Clear All ('Xóa mã') -> wipes both strokes AND text
     window.process_tracking_result(_track(0.20, 0.50, 3.50))
@@ -4047,6 +4047,162 @@ def test_main_window_gorilla_arm_warning_and_adaptive_confusion_xai(
 
         window._recognize_committed_sample(sample)
         assert "'0' → 'O'" in window.xai_panel.guidance_text
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_kiosk_chemical_dossier_tabs_prefix_ambiguity_history_incompatibility_and_earcons(
+    qt_app: QCoreApplication,
+) -> None:
+    """End-to-end test for alias lookup, Kiosk Dossier tabs, ambiguity, history, and earcons."""
+    from PyQt6.QtWidgets import QPushButton
+
+    from airwriting.core.tracking import TrackingResult
+    from airwriting.ui.earcons import EarconEvent, EarconPlayer
+    from airwriting.ui.lab_lookup import (
+        LAB_TAB_FIRST_AID_ID,
+        LAB_TAB_SAFETY_ID,
+        LabDossierTab,
+    )
+
+    class RecordingBackend:
+        def __init__(self) -> None:
+            self.events: list[EarconEvent] = []
+
+        def play(self, event: EarconEvent, pcm_data: bytes, sample_rate: int) -> None:
+            del pcm_data, sample_rate
+            self.events.append(event)
+
+    audio_backend = RecordingBackend()
+    earcons = EarconPlayer(backend=audio_backend, enabled=True)
+    config = load_config()
+    window = MainWindow(
+        config,
+        interaction_mechanism=M3SpacebarMechanism(config),
+        earcon_player=earcons,
+        auto_start=False,
+    )
+    window.show()
+    qt_app.processEvents()
+
+    try:
+        frame = QImage(640, 480, QImage.Format.Format_RGB888)
+        frame.fill(0)
+        window.camera_view.set_frame(frame)
+
+        # 1. Alias lookup ('ACETONE' -> ACE99) opens Kiosk Dossier Overlay & auto-collapses XAI
+        window.append_character("ACETONE")
+        assert window.active_dossier_record is not None
+        assert window.active_dossier_record.code == "ACE99"
+        assert window.active_dossier_tab is LabDossierTab.OVERVIEW
+        assert window.camera_view.chemical_dossier is not None
+        assert window.camera_view.chemical_dossier_rect() is not None
+        assert window.xai_panel.is_expanded is False
+        assert audio_backend.events[-1] is EarconEvent.LOOKUP_DANGER
+        assert [rec.code for rec in window.session_lookup_history] == ["ACE99"]
+        # Read-only history tray adds zero visible QPushButtons to Demo Mode
+        assert [
+            btn for btn in window.lab_lookup_panel.findChildren(QPushButton) if btn.isVisible()
+        ] == []
+
+        # Paint & grab at normal size and compact size without errors
+        window.camera_view.grab()
+        window.camera_view.resize(480, 360)
+        window.camera_view.grab()
+
+        # 2. ROI ink is suppressed while Kiosk Dossier Overlay is open
+        QTest.keyPress(window, Qt.Key.Key_Space)
+        snap_suppressed = window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(0.45, 0.45),
+                frame_point=(0.45, 0.45),
+                roi_point=(0.45, 0.45),
+                landmarks=None,
+                timestamp=1.0,
+            )
+        )
+        QTest.keyRelease(window, Qt.Key.Key_Space)
+        assert snap_suppressed is not None
+        assert snap_suppressed.active_stroke == ()
+        assert snap_suppressed.completed_strokes == ()
+
+        # 3. Touchless Dwell switches to '2. An toàn', mouse click switches to '3. Sơ cứu'
+        dwell_state = window.camera_view.lab_dwell_state
+        assert dwell_state is not None and dwell_state.button_state is not None
+        tab2 = next(r for r in dwell_state.button_state.regions if r.button_id == LAB_TAB_SAFETY_ID)
+        t2x, t2y = (tab2.x_min + tab2.x_max) / 2.0, (tab2.y_min + tab2.y_max) / 2.0
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.OUT_OF_RANGE,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(t2x, t2y),
+                frame_point=None,
+                roi_point=None,
+                landmarks=None,
+                timestamp=2.0,
+            )
+        )
+        window.process_tracking_result(
+            TrackingResult(
+                state=TrackingState.OUT_OF_RANGE,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=(t2x, t2y),
+                frame_point=None,
+                roi_point=None,
+                landmarks=None,
+                timestamp=2.6,
+            )
+        )
+        assert window.active_dossier_tab is LabDossierTab.SAFETY
+        assert window.camera_view.chemical_dossier is not None
+        assert window.camera_view.chemical_dossier.active_tab is LabDossierTab.SAFETY
+        window.camera_view.grab()
+
+        tab3 = next(
+            r for r in dwell_state.button_state.regions if r.button_id == LAB_TAB_FIRST_AID_ID
+        )
+        t3_pos = window.camera_view.frame_point_to_widget_pos(
+            (tab3.x_min + tab3.x_max) / 2.0,
+            (tab3.y_min + tab3.y_max) / 2.0,
+        )
+        assert t3_pos is not None
+        QTest.mouseClick(window.camera_view, Qt.MouseButton.LeftButton, pos=QPoint(*t3_pos))
+        assert window.active_dossier_tab is LabDossierTab.FIRST_AID
+        window.camera_view.grab()
+
+        # Tab key cycles back to OVERVIEW; Esc starts new lookup and restores XAI
+        QTest.keyClick(window.camera_view, Qt.Key.Key_Tab)
+        assert window.active_dossier_tab is LabDossierTab.OVERVIEW
+        window._handle_escape_shortcut()
+        assert window.active_dossier_record is None
+        assert window.camera_view.chemical_dossier is None
+        assert window.xai_panel.is_expanded is True
+
+        # 4. Prefix-ambiguous 'H2O' keeps overlay closed & puts DIH2O first; '2' opens H2O2
+        window.append_character("H2O")
+        assert window.active_dossier_record is None
+        assert window.camera_view.chemical_dossier is None
+        assert window.lab_lookup_panel.suggestions[0].code == "DIH2O"
+        window.append_character("2")
+        assert window.active_dossier_record is not None
+        assert window.active_dossier_record.code == "H2O2"
+        # H2O2 (oxidizer) is incompatible with ACE99 (flammable_organic) in history!
+        assert any(a.other_code == "ACE99" for a in window.active_incompatibilities)
+        assert audio_backend.events[-1] is EarconEvent.INCOMPATIBILITY_ALERT
+        window.camera_view.grab()
+
+        # 5. Facilitator Drawer 'Xóa nhật ký phiên' clears history & active incompatibility banner
+        window.facilitator_drawer_button.click()
+        qt_app.processEvents()
+        window.clear_history_button.click()
+        qt_app.processEvents()
+        assert window.session_lookup_history == ()
+        assert window.active_incompatibilities == ()
+        assert window.camera_view.chemical_dossier is not None
+        assert window.camera_view.chemical_dossier.incompatibilities == ()
     finally:
         window.close()
         qt_app.processEvents()

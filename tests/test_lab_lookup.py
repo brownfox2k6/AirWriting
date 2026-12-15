@@ -18,11 +18,11 @@ _CODE_PATTERN = re.compile(r"^[0-9A-Z]{2,12}\Z")
 
 
 def test_default_lab_catalog_json_contains_realistic_variable_length_codes() -> None:
-    """Default config/lab_catalog.json must hold 20-30 valid, diverse, variable-length codes."""
+    """Default config/lab_catalog.json must hold 40-55 valid, diverse, SDS-rich entries."""
     assert DEFAULT_LAB_CATALOG_PATH.is_file()
     catalog = LabCatalog.from_json(DEFAULT_LAB_CATALOG_PATH)
 
-    assert 20 <= len(catalog) <= 30
+    assert 40 <= len(catalog) <= 55
     codes = [record.code for record in catalog.records]
     assert len(set(codes)) == len(codes)
 
@@ -42,6 +42,13 @@ def test_default_lab_catalog_json_contains_realistic_variable_length_codes() -> 
         assert record.hazard_level in ("safe", "caution", "danger")
         assert record.ppe_required.strip()
         assert record.quick_sop.strip()
+        assert record.aliases
+        assert record.formula.strip()
+        assert record.physical_state.strip()
+        assert record.storage.strip()
+        assert record.incompatible_with.strip()
+        assert record.first_aid.strip()
+        assert record.spill_disposal.strip()
         for ch in record.code:
             if ch.isdigit():
                 digits_seen.add(ch)
@@ -52,7 +59,18 @@ def test_default_lab_catalog_json_contains_realistic_variable_length_codes() -> 
     assert len(letters_seen) >= 15
 
     # Realistic chemical, buffer, equipment, and batch sample codes are immediately searchable.
-    for expected_code in ("ACE99", "ACN99", "ETH96", "PH7", "H2O2", "EQBAL01", "SMP2026A"):
+    for expected_code in (
+        "ACE99",
+        "ACN99",
+        "ETH96",
+        "PH7",
+        "H2O2",
+        "H2SO4",
+        "NACLO",
+        "MEOH",
+        "EQBAL01",
+        "SMP2026A",
+    ):
         assert catalog.lookup_exact(expected_code) is not None
 
 
@@ -521,3 +539,150 @@ def test_lab_dwell_controller_mirrors_left_right_dock_side_by_handedness() -> No
         LabLookupDwellController(dock_side="top")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         ctrl.set_dock_side("bottom")  # type: ignore[arg-type]
+
+
+def test_lab_catalog_alias_lookup_prefix_ambiguity_and_fuzzy_matching() -> None:
+    """Catalog supports formula/name aliases, prefix-ambiguity priority, and fuzzy recovery."""
+    catalog = LabCatalog.from_json()
+
+    # Exact alias lookup resolves formulas and unaccented chemical names cleanly.
+    assert catalog.lookup_exact("hcl") == catalog.lookup_exact("HCL1M")
+    assert catalog.lookup_exact("acetone") == catalog.lookup_exact("ACE99")
+    assert catalog.lookup_exact("ethanol") == catalog.lookup_exact("ETH96")
+    assert catalog.lookup_exact("H2SO4") is not None
+    assert catalog.lookup_exact("javel") == catalog.lookup_exact("NACLO")
+    assert "acetone" in catalog
+
+    # Prefix ambiguity: 'H2O' matches DIH2O via alias AND prefixes H2O2; DIH2O stays slot #0.
+    assert catalog.has_longer_prefix_match("H2O") is True
+    h2o_suggestions = catalog.suggest_by_prefix("H2O", limit=3)
+    assert [rec.code for rec in h2o_suggestions[:2]] == ["DIH2O", "H2O2"]
+    assert catalog.has_longer_prefix_match("H2O2") is False
+
+    # 'HCL' matches HCL1M via alias AND prefixes HCL37.
+    assert catalog.has_longer_prefix_match("HCL") is True
+    hcl_suggestions = catalog.suggest_by_prefix("HCL", limit=3)
+    assert [rec.code for rec in hcl_suggestions[:2]] == ["HCL1M", "HCL37"]
+
+    # Fuzzy recovery catches recognition typos and 0/O confusable substitutions.
+    assert any(rec.code == "H2O2" for rec in catalog.suggest_fuzzy("H2O9", limit=3))
+    assert any(rec.code == "H2SO4" for rec in catalog.suggest_fuzzy("H2S04", limit=3))
+    assert any(rec.code == "NAOH1M" for rec in catalog.suggest_fuzzy("NA0H", limit=3))
+    assert catalog.suggest_fuzzy("ZZZZ", limit=3) == []
+
+    # Alias collision across records is rejected at construction.
+    rec_a = LabSampleRecord(
+        code="AA11",
+        name="Chem A",
+        category="Cat",
+        location="L1",
+        safety_note="Note",
+        aliases=("SHARED",),
+    )
+    rec_b = LabSampleRecord(
+        code="BB22",
+        name="Chem B",
+        category="Cat",
+        location="L2",
+        safety_note="Note",
+        aliases=("SHARED",),
+    )
+    with pytest.raises(ValueError, match="Duplicate alias"):
+        LabCatalog([rec_a, rec_b])
+
+
+def test_cross_chemical_incompatibility_engine() -> None:
+    """check_incompatibility flags dangerous reaction pairs while ignoring safe or self entries."""
+    from airwriting.ui.lab_lookup import check_incompatibility
+
+    catalog = LabCatalog.from_json()
+    hcl = catalog.lookup_exact("HCL1M")
+    naoh = catalog.lookup_exact("NAOH1M")
+    javel = catalog.lookup_exact("NACLO")
+    h2o2 = catalog.lookup_exact("H2O2")
+    acetone = catalog.lookup_exact("ACE99")
+    nacl = catalog.lookup_exact("NACL")
+    water = catalog.lookup_exact("DIH2O")
+    assert all(x is not None for x in (hcl, naoh, javel, h2o2, acetone, nacl, water))
+    assert hcl and naoh and javel and h2o2 and acetone and nacl and water
+
+    alerts_acid_base = check_incompatibility(naoh, [hcl, naoh])
+    assert len(alerts_acid_base) == 1
+    assert alerts_acid_base[0].other_code == "HCL1M"
+    assert "tỏa nhiệt" in alerts_acid_base[0].reason.lower()
+
+    alerts_acid_javel = check_incompatibility(javel, [hcl])
+    assert len(alerts_acid_javel) == 1
+    assert "Cl₂" in alerts_acid_javel[0].reason
+
+    alerts_ox_org = check_incompatibility(acetone, [h2o2])
+    assert len(alerts_ox_org) == 1
+    assert alerts_ox_org[0].other_code == "H2O2"
+
+    assert check_incompatibility(nacl, [water, hcl]) == ()
+
+
+def test_lab_dwell_controller_dossier_tabs_non_overlap_mirroring_and_guard() -> None:
+    """Dossier mode exposes 3 tab buttons + Tra mới without overlap or hold-through misfire."""
+    from airwriting.ui.dwell_buttons import TOP3_DWELL_ZONE_Y_MIN, default_dwell_buttons
+    from airwriting.ui.lab_lookup import (
+        LAB_DWELL_LEFT_X_MAX,
+        LAB_DWELL_LEFT_X_MIN,
+        LAB_DWELL_X_MIN,
+        LAB_NEW_LOOKUP_BUTTON_ID,
+        LAB_TAB_FIRST_AID_ID,
+        LAB_TAB_SAFETY_ID,
+        LabDossierTab,
+        LabLookupDwellController,
+    )
+
+    catalog = LabCatalog.from_json()
+    suggestions = catalog.suggest_by_prefix("A", limit=3)
+    ctrl = LabLookupDwellController(dwell_duration_s=0.5, cooldown_s=0.25)
+
+    # Trigger suggestion slot 2, then immediately switch to dossier tabs at the same pointer.
+    s0 = ctrl.set_suggestions(suggestions)
+    assert s0.button_state is not None
+    r2 = s0.button_state.regions[2]
+    cx, cy = (r2.x_min + r2.x_max) / 2.0, (r2.y_min + r2.y_max) / 2.0
+    ctrl.update((cx, cy), timestamp_s=1.00)
+    assert ctrl.update((cx, cy), timestamp_s=1.50).triggered_code == suggestions[2].code
+
+    dossier_state = ctrl.set_dossier_tabs(active_tab=LabDossierTab.OVERVIEW)
+    assert dossier_state.is_dossier_mode is True
+    assert dossier_state.active_tab is LabDossierTab.OVERVIEW
+    assert dossier_state.button_state is not None
+    assert len(dossier_state.button_state.regions) == 4
+    assert dossier_state.button_state.regions[-1].button_id == LAB_NEW_LOOKUP_BUTTON_ID
+
+    top_max_y = max(r.y_max for r in default_dwell_buttons())
+    for region in dossier_state.button_state.regions:
+        assert region.x_min >= LAB_DWELL_X_MIN
+        assert region.y_min > top_max_y + 0.02
+        assert region.y_max < TOP3_DWELL_ZONE_Y_MIN - 0.02
+
+    # Hold-through guard blocks immediate misfire on overlapping '3. Sơ cứu' tab.
+    tab3 = next(
+        r for r in dossier_state.button_state.regions if r.button_id == LAB_TAB_FIRST_AID_ID
+    )
+    tx3, ty3 = (tab3.x_min + tab3.x_max) / 2.0, (tab3.y_min + tab3.y_max) / 2.0
+    held = ctrl.update((tx3, ty3), timestamp_s=2.20)
+    assert held.suppress_ink is True
+    assert held.triggered_tab is None
+
+    # Exit, then dwell 0.5s on '2. An toàn' -> switches active_tab cleanly.
+    ctrl.update((0.50, 0.50), timestamp_s=2.30)
+    tab2 = next(r for r in dossier_state.button_state.regions if r.button_id == LAB_TAB_SAFETY_ID)
+    tx2, ty2 = (tab2.x_min + tab2.x_max) / 2.0, (tab2.y_min + tab2.y_max) / 2.0
+    ctrl.update((tx2, ty2), timestamp_s=2.40)
+    switched = ctrl.update((tx2, ty2), timestamp_s=2.90)
+    assert switched.triggered_tab is LabDossierTab.SAFETY
+    assert switched.active_tab is LabDossierTab.SAFETY
+
+    # Mirroring to left-handed mode preserves active_tab and relocates all 4 regions left.
+    mirrored = ctrl.set_dock_side("left")
+    assert mirrored.is_dossier_mode is True
+    assert mirrored.active_tab is LabDossierTab.SAFETY
+    assert mirrored.button_state is not None
+    for region in mirrored.button_state.regions:
+        assert LAB_DWELL_LEFT_X_MIN <= region.x_min < region.x_max <= LAB_DWELL_LEFT_X_MAX
