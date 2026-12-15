@@ -325,3 +325,209 @@ def test_mediapipe_hand_detector_downscales_widescreen_frames_to_640px_for_speed
     assert lm.image_shapes == [(640, 360)]
     assert len(hands) == 1
     assert hands[0].index_tip == pytest.approx((0.4, 0.6))
+
+
+def test_hand_tracker_auto_resets_detector_after_rest_and_recovers_detection() -> None:
+    """Prolonged rest after writing resets a stuck VIDEO landmarker so return is detected."""
+
+    class StuckAfterLeaveLandmarker:
+        def __init__(self, *, goes_dead_after_leave: bool) -> None:
+            self.goes_dead_after_leave = goes_dead_after_leave
+            self.timestamps_ms: list[int] = []
+            self.closed = False
+            self._saw_hand = False
+            self._dead = False
+
+        def detect_for_video(self, mp_image: object, timestamp_ms: int) -> SimpleNamespace:
+            del mp_image
+            self.timestamps_ms.append(timestamp_ms)
+            hand_present = timestamp_ms < 500 or timestamp_ms >= 3500
+            # Note: once recreated after reset, timestamps start at 0 again
+            if self.goes_dead_after_leave:
+                if timestamp_ms < 500:
+                    self._saw_hand = True
+                elif self._saw_hand:
+                    self._dead = True
+                if self._dead:
+                    return SimpleNamespace(handedness=[], hand_landmarks=[])
+            if not hand_present and self.goes_dead_after_leave:
+                return SimpleNamespace(handedness=[], hand_landmarks=[])
+            landmarks = [
+                SimpleNamespace(x=0.5 if idx == INDEX_FINGER_TIP else 0.5, y=0.5, z=0.0)
+                for idx in range(21)
+            ]
+            return SimpleNamespace(
+                handedness=[[SimpleNamespace(category_name="Left", score=0.92)]],
+                hand_landmarks=[landmarks],
+            )
+
+        def close(self) -> None:
+            self.closed = True
+
+    created: list[StuckAfterLeaveLandmarker] = []
+
+    def _factory() -> StuckAfterLeaveLandmarker:
+        lm = StuckAfterLeaveLandmarker(goes_dead_after_leave=(len(created) == 0))
+        created.append(lm)
+        return lm
+
+    detector = MediaPipeHandDetector(mirrored=True, landmarker_factory=_factory)
+    tracker = HandTracker(
+        detector,
+        ROIConfig(x_min=0.15, y_min=0.15, x_max=0.85, y_max=0.85),
+        OneEuroConfig(enabled=False, min_cutoff=1.0, beta=0.05, d_cutoff=1.0),
+        dominant_hand=Handedness.RIGHT,
+        idle_reset_s=3.0,
+        periodic_reset_s=12.0,
+    )
+    frame = _blank_frame()
+
+    # 1. Active writing (t = 100.0 .. 100.4s) -> hand tracked, no resets.
+    r_write = tracker.process_frame(frame, timestamp=100.0)
+    assert r_write.state is TrackingState.HOVER
+    assert detector.reset_count == 0
+
+    # 2. User rests hand away for < 3.0s -> still no premature reset.
+    r_away_1 = tracker.process_frame(frame, timestamp=100.6)
+    assert r_away_1.state is TrackingState.OUT_OF_RANGE
+    r_away_2 = tracker.process_frame(frame, timestamp=102.9)
+    assert r_away_2.state is TrackingState.OUT_OF_RANGE
+    assert detector.reset_count == 0
+    assert created[0].closed is False
+
+    # 3. Crossing >= 3.0s rest triggers self-healing reset on worker thread.
+    r_away_3 = tracker.process_frame(frame, timestamp=103.6)
+    assert r_away_3.state is TrackingState.OUT_OF_RANGE
+    assert detector.reset_count == 1
+    assert created[0].closed is True
+
+    # 4. Hand returns -> fresh landmarker #2 initializes with 0-based ts and detects immediately.
+    r_return = tracker.process_frame(frame, timestamp=104.0)
+    assert r_return.state is TrackingState.HOVER
+    assert len(created) == 2
+    assert created[1].timestamps_ms[0] == 0
+
+
+def test_hand_tracker_resets_on_non_dominant_lock_periodic_idle_and_handedness_switch() -> None:
+    """Tracker resets when stuck on non-dominant hand, on periodic idle, and on hand switch."""
+
+    class NonDominantLandmarker:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def detect_for_video(self, mp_image: object, timestamp_ms: int) -> SimpleNamespace:
+            del mp_image, timestamp_ms
+            landmarks = [SimpleNamespace(x=0.5, y=0.5, z=0.0) for _ in range(21)]
+            return SimpleNamespace(
+                handedness=[[SimpleNamespace(category_name="Right", score=0.95)]],
+                hand_landmarks=[landmarks],
+            )
+
+        def close(self) -> None:
+            self.closed = True
+
+    created: list[NonDominantLandmarker] = []
+
+    def _factory() -> NonDominantLandmarker:
+        lm = NonDominantLandmarker()
+        created.append(lm)
+        return lm
+
+    detector = MediaPipeHandDetector(mirrored=True, landmarker_factory=_factory)
+    tracker = HandTracker(
+        detector,
+        ROIConfig(x_min=0.15, y_min=0.15, x_max=0.85, y_max=0.85),
+        OneEuroConfig(enabled=False, min_cutoff=1.0, beta=0.05, d_cutoff=1.0),
+        dominant_hand=Handedness.RIGHT,
+        idle_reset_s=2.0,
+        periodic_reset_s=5.0,
+    )
+    frame = _blank_frame()
+
+    # Non-dominant (LEFT in mirrored) detection sets _had_detection_since_reset -> resets at 2.0s
+    assert tracker.process_frame(frame, timestamp=10.0).state is TrackingState.OUT_OF_RANGE
+    assert tracker.process_frame(frame, timestamp=12.1).state is TrackingState.OUT_OF_RANGE
+    assert detector.reset_count == 1
+    assert created[0].closed is True
+
+    # Switching dominant hand defers detector reset safely until next process_frame()
+    tracker.set_dominant_hand(Handedness.LEFT)
+    assert detector.reset_count == 1
+    res_left = tracker.process_frame(frame, timestamp=12.2)
+    assert detector.reset_count == 2
+    assert res_left.state is TrackingState.HOVER
+
+    # Empty-frame periodic idle reset triggers even with zero prior detections
+    class EmptyLandmarker:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def detect_for_video(self, mp_image: object, timestamp_ms: int) -> SimpleNamespace:
+            del mp_image, timestamp_ms
+            return SimpleNamespace(handedness=[], hand_landmarks=[])
+
+        def close(self) -> None:
+            self.closed = True
+
+    empty_det = MediaPipeHandDetector(mirrored=True, landmarker_factory=EmptyLandmarker)
+    empty_tracker = HandTracker(
+        empty_det,
+        ROIConfig(x_min=0.15, y_min=0.15, x_max=0.85, y_max=0.85),
+        OneEuroConfig(enabled=False, min_cutoff=1.0, beta=0.05, d_cutoff=1.0),
+        idle_reset_s=2.0,
+        periodic_reset_s=5.0,
+    )
+    empty_tracker.process_frame(frame, timestamp=0.0)
+    empty_tracker.process_frame(frame, timestamp=2.5)
+    assert empty_det.reset_count == 0
+    empty_tracker.process_frame(frame, timestamp=5.1)
+    assert empty_det.reset_count == 1
+
+
+def test_mediapipe_hand_detector_rebases_timestamps_and_recovers_from_runtime_error() -> None:
+    """Factory landmarkers start at timestamp_ms=0 and recover transparently on RuntimeError."""
+
+    class FlakyLandmarker:
+        def __init__(self, fail_on_second_call: bool) -> None:
+            self.fail_on_second_call = fail_on_second_call
+            self.timestamps_ms: list[int] = []
+            self.closed = False
+
+        def detect_for_video(self, mp_image: object, timestamp_ms: int) -> SimpleNamespace:
+            del mp_image
+            self.timestamps_ms.append(timestamp_ms)
+            if self.fail_on_second_call and len(self.timestamps_ms) == 2:
+                raise RuntimeError("VIDEO graph failure")
+            landmarks = [SimpleNamespace(x=0.45, y=0.55, z=0.0) for _ in range(21)]
+            return SimpleNamespace(
+                handedness=[[SimpleNamespace(category_name="Left", score=0.9)]],
+                hand_landmarks=[landmarks],
+            )
+
+        def close(self) -> None:
+            self.closed = True
+
+    instances: list[FlakyLandmarker] = []
+
+    def _factory() -> FlakyLandmarker:
+        lm = FlakyLandmarker(fail_on_second_call=(len(instances) == 0))
+        instances.append(lm)
+        return lm
+
+    detector = MediaPipeHandDetector(mirrored=True, landmarker_factory=_factory)
+    frame = _blank_frame()
+
+    h1 = detector.detect(frame, timestamp_ms=140_000_000)
+    assert len(h1) == 1
+    assert instances[0].timestamps_ms == [0]
+
+    # Second call raises RuntimeError -> automatically resets and retries at ts=0 on instance #2
+    h2 = detector.detect(frame, timestamp_ms=140_000_033)
+    assert len(h2) == 1
+    assert detector.reset_count == 1
+    assert instances[0].closed is True
+    assert instances[1].timestamps_ms == [0]
+
+    h3 = detector.detect(frame, timestamp_ms=140_000_066)
+    assert len(h3) == 1
+    assert instances[1].timestamps_ms == [0, 33]

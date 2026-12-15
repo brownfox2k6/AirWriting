@@ -1515,6 +1515,8 @@ class MainWindow(QMainWindow):
             self._camera_view.set_fatigue_banner("")
             self._lab_dwell.clear()
             self._camera_view.set_lab_dwell_state(None)
+            self._active_dossier_record = None
+            self._active_incompatibilities = ()
             self._camera_view.set_chemical_dossier(None)
             self._camera_view.set_dwell_button_state(None)
         self._mode_stack.setCurrentWidget(
@@ -2008,6 +2010,8 @@ class MainWindow(QMainWindow):
         self._invalidate_last_replacement()
         self._lab_dwell.clear()
         self._camera_view.set_lab_dwell_state(None)
+        self._active_dossier_record = None
+        self._active_incompatibilities = ()
         self._camera_view.set_chemical_dossier(None)
         self.lab_lookup_panel.set_dwell_progress(None, 0.0)
         self._camera_view.set_status_message("Đang kết nối webcam...")
@@ -2068,6 +2072,8 @@ class MainWindow(QMainWindow):
         self._invalidate_last_replacement()
         self._lab_dwell.clear()
         self._camera_view.set_lab_dwell_state(None)
+        self._active_dossier_record = None
+        self._active_incompatibilities = ()
         self._camera_view.set_chemical_dossier(None)
         self.lab_lookup_panel.set_dwell_progress(None, 0.0)
 
@@ -2116,6 +2122,8 @@ class MainWindow(QMainWindow):
         self._invalidate_last_replacement()
         self._lab_dwell.clear()
         self._camera_view.set_lab_dwell_state(None)
+        self._active_dossier_record = None
+        self._active_incompatibilities = ()
         self._camera_view.set_chemical_dossier(None)
         self.lab_lookup_panel.set_dwell_progress(None, 0.0)
         self._camera_view.set_status_message(message, show_retry=True)
