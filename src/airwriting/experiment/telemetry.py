@@ -420,7 +420,10 @@ class TrialTelemetryTracker:
 
         common = 0
         limit = min(prev_count, curr_count)
-        while common < limit and self._strokes[common].stroke == current_strokes[common]:
+        while common < limit and (
+            self._strokes[common].stroke is current_strokes[common]
+            or self._strokes[common].stroke == current_strokes[common]
+        ):
             common += 1
 
         if common == prev_count and curr_count == prev_count:

@@ -60,7 +60,7 @@
   "m2_gesture": {
     "debounce_s": 0.18,
     "commit_hold_s": 0.45,
-    "commit_timeout_s": 0.3
+    "commit_timeout_s": 0.95
   },
   "m3_spacebar": {
     "commit_timeout_s": 1.0,

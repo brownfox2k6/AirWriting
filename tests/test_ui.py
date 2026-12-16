@@ -244,7 +244,8 @@ def test_main_window_experiment_runner_uses_p00_schedule_and_locks_mechanisms(
     window.demo_mode_button.click()
     assert all(not button.isEnabled() for button in window._mechanism_buttons.values())
     mechanism_before_switch = window.active_mechanism_id
-    window.select_mechanism(type(mechanism_before_switch).M2)
+    assert mechanism_before_switch.value == "M2"
+    window.select_mechanism(type(mechanism_before_switch).M1)
     assert window.active_mechanism_id is mechanism_before_switch
     window.experiment_mode_button.click()
     assert window.active_mechanism_id.value == session.view.mechanism
@@ -273,7 +274,33 @@ def test_experiment_backspace_and_rewrite_route_for_all_mechanisms(
             del sample, k
             return [Prediction("0", 90.0)]
 
-    # P00, P03, and P05 schedule M1, M2, and M3 as their first block.
+    # Default RunnerSession schedules M2-only regardless of participant ID.
+    for participant_id in ("P00", "P01", "P03", "P05"):
+        session = RunnerSession(
+            load_config(),
+            recognizer=StubRecognizer(),
+            official_writer=TelemetryCsvWriter(tmp_path / f"{participant_id}_m2.csv"),
+        )
+        window = MainWindow(load_config(), experiment_session=session, auto_start=False)
+        window.experiment_mode_button.click()
+        window.experiment_runner_widget.participant_input.setText(participant_id)
+        window.experiment_runner_widget.start_button.click()
+        assert window.active_mechanism_id is DemoMechanismId.M2
+        window.experiment_runner_widget.begin_block_button.click()
+
+        initial_target = session.view.target_char
+        QTest.keyPress(window, Qt.Key.Key_Backspace)
+        assert session.view.attempt_no == 1
+        assert session.view.target_char == initial_target
+        QTest.keyPress(window, Qt.Key.Key_R)
+        assert session.view.attempt_no == 2
+        assert session.view.rewrite_count == 1
+        assert session.view.target_char == initial_target
+
+        window.close()
+        qt_app.processEvents()
+
+    # Multi-mechanism sessions (mechanisms=None) still route M1/M2/M3 cleanly.
     for participant_id, expected_mechanism in (
         ("P00", DemoMechanismId.M1),
         ("P03", DemoMechanismId.M2),
@@ -283,6 +310,7 @@ def test_experiment_backspace_and_rewrite_route_for_all_mechanisms(
             load_config(),
             recognizer=StubRecognizer(),
             official_writer=TelemetryCsvWriter(tmp_path / f"{participant_id}.csv"),
+            mechanisms=None,
         )
         window = MainWindow(load_config(), experiment_session=session, auto_start=False)
         window.experiment_mode_button.click()
@@ -2536,6 +2564,7 @@ def test_experiment_runner_widget_facilitator_hotkeys_rest_skip_and_questionnair
         official_writer=TelemetryCsvWriter(official_path),
         block_questionnaires_path=block_q_path,
         session_summary_path=session_s_path,
+        mechanisms=None,
         clock=lambda: now,
     )
     recognizer.session = session
@@ -2793,6 +2822,16 @@ def test_main_window_full_p00_pilot_session_with_non_interrupting_f1_f2_f3_and_t
             window.process_tracking_result(
                 _tracking_result_with_pose(t, (0.60, 0.60), "one_finger")
             )
+            if press_facilitator_mid_stroke:
+                earcons_before = len(played_earcons)
+                snap_before = window.interaction_snapshot
+                assert snap_before is not None and snap_before.state is InteractionState.INKING
+                QTest.keyPress(window, Qt.Key.Key_F1)
+                QTest.keyPress(window, Qt.Key.Key_F2)
+                QTest.keyPress(window, Qt.Key.Key_F3)
+                assert len(played_earcons) == earcons_before
+                assert window.interaction_snapshot is not None
+                assert window.interaction_snapshot.state is InteractionState.INKING
             t += 0.05
             window.process_tracking_result(
                 _tracking_result_with_pose(t, (0.60, 0.60), "two_fingers")
@@ -2837,7 +2876,7 @@ def test_main_window_full_p00_pilot_session_with_non_interrupting_f1_f2_f3_and_t
         assert session.view.state is RunnerState.PRE_BLOCK
 
         expected_order = list(session.schedule.mechanism_order) if session.schedule else []
-        assert expected_order == ["M1", "M2", "M3"]
+        assert expected_order == ["M2"]
 
         for block_idx, expected_mech in enumerate(expected_order, start=1):
             assert session.view.state is RunnerState.PRE_BLOCK
@@ -2873,9 +2912,9 @@ def test_main_window_full_p00_pilot_session_with_non_interrupting_f1_f2_f3_and_t
             runner.nasa_tlx_form.submit_button.click()
 
         assert session.view.state is RunnerState.END_SESSION
+        assert runner.sus_ranking_form.ranking_enabled is False
         for q_idx in range(1, 11):
             runner.sus_ranking_form.set_sus_answer(q_idx, 5 if q_idx % 2 == 1 else 1)
-        runner.sus_ranking_form.set_ranking("M3", "M2", "M1")
 
         # Typing Space and 'R' inside QPlainTextEdit comment box must work without hijacking!
         comment_box = runner.sus_ranking_form.comment_edit
@@ -2890,24 +2929,25 @@ def test_main_window_full_p00_pilot_session_with_non_interrupting_f1_f2_f3_and_t
         # Verify all 3 clean CSV files on tmp_path!
         with official_path.open(encoding="utf-8", newline="") as csv_file:
             telemetry_rows = list(csv.DictReader(csv_file))
-        assert len(telemetry_rows) == 48
+        assert len(telemetry_rows) == 16
         assert tuple(telemetry_rows[0]) == TELEMETRY_CSV_COLUMNS
+        assert {row["mechanism"] for row in telemetry_rows} == {"M2"}
         assert telemetry_rows[0]["obs_false_start"] == "1"
         assert telemetry_rows[0]["obs_false_end"] == "1"
         assert "technical_incident" in telemetry_rows[0]["notes"]
 
         block_q_rows = read_block_questionnaires(tmp_path / "block_questionnaires.csv")
-        assert len(block_q_rows) == 3
-        assert [row.mechanism for row in block_q_rows] == ["M1", "M2", "M3"]
+        assert len(block_q_rows) == 1
+        assert [row.mechanism for row in block_q_rows] == ["M2"]
 
         summary_rows = read_session_summaries(tmp_path / "session_summary.csv")
         assert len(summary_rows) == 1
         assert summary_rows[0].participant_id == "P00"
         assert summary_rows[0].sus_score == 100.0
         assert (summary_rows[0].rank_1st, summary_rows[0].rank_2nd, summary_rows[0].rank_3rd) == (
-            "M3",
             "M2",
-            "M1",
+            "",
+            "",
         )
     finally:
         window.close()
@@ -2948,6 +2988,7 @@ def test_main_window_experiment_runner_hotkeys_focus_tick_and_m3_form_isolation(
     session = window.configure_experiment(
         official_path,
         recognizer=recognizer,
+        mechanisms=None,
         clock=lambda: t,
     )
 
@@ -3091,7 +3132,7 @@ def test_main_window_experiment_runner_gui_session_initializer_and_expanded_layo
     from airwriting.core.trajectory import CharacterSample
     from airwriting.experiment.runner_session import RunnerState
     from airwriting.recognition.base import Prediction
-    from airwriting.ui.main_window import AppMode
+    from airwriting.ui.main_window import AppMode, DemoMechanismId
 
     class TargetRecognizer:
         def __init__(self) -> None:
@@ -3202,12 +3243,12 @@ def test_main_window_experiment_runner_gui_session_initializer_and_expanded_layo
         assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
         assert window._experiment_scroll.verticalScrollBar().maximum() == 0
 
-        # Advance 3 blocks by committing samples cleanly and submitting expanded questionnaires.
+        # Advance the single M2 block by committing samples and submitting expanded questionnaires.
         def _fresh_sample() -> CharacterSample:
             return CharacterSample(
                 label="0",
                 writer_id="live",
-                mechanism="M1_dwell",
+                mechanism="M2_gesture",
                 roi_size=(640, 480),
                 strokes=(),
             )
@@ -3220,76 +3261,54 @@ def test_main_window_experiment_runner_gui_session_initializer_and_expanded_layo
             "effort": 45.0,
             "frustration": 20.0,
         }
-        for block_idx in range(1, 4):
-            if block_idx > 1:
-                assert session.state is RunnerState.PRE_BLOCK
-                assert window.is_experiment_expanded is True
-                assert window.camera_view.isVisible() is False
-                assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
-                runner.pre_borg_form.set_value(float(block_idx))
-                runner.pre_borg_form.submit_button.click()
+        assert session.mechanisms == ("M2",)
+        assert window._mechanism_selector_widget.isVisible() is False
+        assert window.active_mechanism_id is DemoMechanismId.M2
+
+        now = time.perf_counter() + 1.0
+        for trial_idx in range(20):
+            now += 0.1
+            view = session.on_committed_sample(_fresh_sample(), timestamp_s=now)
+            if trial_idx == 3:
+                assert view.state is RunnerState.FORMAL_CODES
+                window._on_runner_state_changed(view)
                 qt_app.processEvents()
                 assert window.is_experiment_expanded is False
                 assert window.camera_view.isVisible() is True
+                assert runner.minimumSizeHint().width() <= (
+                    window._experiment_scroll.viewport().width()
+                )
                 assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
                 assert window._experiment_scroll.verticalScrollBar().maximum() == 0
-                runner.begin_block_button.click()
-                qt_app.processEvents()
 
-            now = time.perf_counter() + 1.0
-            for trial_idx in range(20):
-                now += 0.1
-                view = session.on_committed_sample(_fresh_sample(), timestamp_s=now)
-                if trial_idx == 3:
-                    assert view.state is RunnerState.FORMAL_CODES
-                    window._on_runner_state_changed(view)
-                    qt_app.processEvents()
-                    assert window.is_experiment_expanded is False
-                    assert window.camera_view.isVisible() is True
-                    assert runner.minimumSizeHint().width() <= (
-                        window._experiment_scroll.viewport().width()
-                    )
-                    assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
-                    assert window._experiment_scroll.verticalScrollBar().maximum() == 0
+        window._on_runner_state_changed(session.view)
+        qt_app.processEvents()
+        assert session.state is RunnerState.POST_BLOCK
+        assert window.is_experiment_expanded is True
+        assert window.camera_view.isVisible() is False
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+        assert runner.rest_banner.isVisible() is False
 
-            window._on_runner_state_changed(session.view)
-            qt_app.processEvents()
-            assert session.state is RunnerState.POST_BLOCK
-            assert window.is_experiment_expanded is True
-            assert window.camera_view.isVisible() is False
-            assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
-            if block_idx < 3:
-                assert "Gorilla Arm" in runner.rest_ergonomic_tip_label.text()
-                assert runner.rest_ergonomic_tip_label.isVisible() is True
+        runner.post_borg_form.set_value(3.0)
+        runner.post_borg_form.submit_button.click()
+        qt_app.processEvents()
+        assert window.is_experiment_expanded is True
+        assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
 
-            runner.post_borg_form.set_value(float(block_idx + 2))
-            runner.post_borg_form.submit_button.click()
-            qt_app.processEvents()
-            assert window.is_experiment_expanded is True
-            assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
+        runner.nasa_tlx_form.set_values(tlx_vals)
+        runner.nasa_tlx_form.submit_button.click()
+        qt_app.processEvents()
 
-            runner.nasa_tlx_form.set_values(tlx_vals)
-            runner.nasa_tlx_form.submit_button.click()
-            qt_app.processEvents()
-
-            if block_idx < 3:
-                assert session.state is RunnerState.REST_NEXT_BLOCK
-                assert window.is_experiment_expanded is True
-                assert window.camera_view.isVisible() is False
-                assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
-                runner.skip_rest_button.click()
-                runner.confirm_skip_rest_button.click()
-                qt_app.processEvents()
-
-        # After Block 3 -> END_SESSION (SUS + ranking) is expanded with camera hidden.
+        # After M2 block -> END_SESSION (SUS only, no M1/M2/M3 ranking card) is expanded.
         assert session.state is RunnerState.END_SESSION
         assert window.is_experiment_expanded is True
         assert window.camera_view.isVisible() is False
+        assert runner.sus_ranking_form.ranking_enabled is False
+        assert runner.sus_ranking_form._rank_card.isVisible() is False
         assert window._experiment_scroll.horizontalScrollBar().maximum() == 0
 
         for q_idx in range(1, 11):
             runner.sus_ranking_form.set_sus_answer(q_idx, 5 if q_idx % 2 == 1 else 1)
-        runner.sus_ranking_form.set_ranking("M1", "M2", "M3")
         runner.sus_ranking_form.submit_button.click()
         qt_app.processEvents()
 
@@ -4203,6 +4222,268 @@ def test_kiosk_chemical_dossier_tabs_prefix_ambiguity_history_incompatibility_an
         assert window.active_incompatibilities == ()
         assert window.camera_view.chemical_dossier is not None
         assert window.camera_view.chemical_dossier.incompatibilities == ()
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_experiment_runner_timer_and_render_skip_redundant_work_while_writing(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    from airwriting.core.trajectory import CharacterSample
+    from airwriting.experiment.runner_session import RunnerState
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.main_window import AppMode
+
+    class TargetRecognizer:
+        def __init__(self) -> None:
+            self.window: MainWindow | None = None
+
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample, k
+            assert self.window is not None
+            session = self.window.experiment_session()
+            assert session is not None
+            return [Prediction(session.view.target_char, 95.0)]
+
+    config = load_config(overrides={"experiment": {"rest_duration_s": 120.0}})
+    recognizer = TargetRecognizer()
+    window = MainWindow(config, auto_start=False)
+    recognizer.window = window
+
+    t = 0.0
+    session = window.configure_experiment(
+        tmp_path / "telemetry.csv",
+        recognizer=recognizer,
+        mechanisms=None,
+        clock=lambda: t,
+    )
+
+    window.show()
+    runner = window.experiment_runner_widget
+    try:
+        window.experiment_mode_button.click()
+        qt_app.processEvents()
+        assert window.app_mode is AppMode.EXPERIMENT_RUNNER
+        assert window._mechanism_selector_widget.isVisible() is False
+        assert session.view.state is RunnerState.SETUP
+        assert not window._runner_timer.isActive()
+
+        runner.participant_input.setText("P05")
+        runner.start_button.click()
+        assert session.view.state is RunnerState.PRE_BLOCK
+        assert not window._runner_timer.isActive()
+
+        runner.pre_borg_form.set_value(2.0)
+        runner.pre_borg_form.submit_button.click()
+        runner.begin_block_button.click()
+        assert session.view.state is RunnerState.WARM_UP
+        assert not window._runner_timer.isActive()
+
+        # Repeatedly refreshing unchanged active-trial view skips layout & CSS repolish
+        invalidate_calls = 0
+        orig_invalidate = runner._phase_stack._invalidate_ancestors
+
+        def counted_invalidate() -> None:
+            nonlocal invalidate_calls
+            invalidate_calls += 1
+            orig_invalidate()
+
+        stylesheet_calls = 0
+        orig_set_stylesheet = runner.message_label.setStyleSheet
+
+        def counted_set_stylesheet(css: str) -> None:
+            nonlocal stylesheet_calls
+            stylesheet_calls += 1
+            orig_set_stylesheet(css)
+
+        runner._phase_stack._invalidate_ancestors = counted_invalidate  # type: ignore[method-assign]
+        runner.message_label.setStyleSheet = counted_set_stylesheet  # type: ignore[method-assign]
+        for _ in range(5):
+            runner.set_view_state(session.view)
+            window._tick_runner()
+        assert invalidate_calls == 0
+        assert stylesheet_calls == 0
+
+        # Complete all 20 trials in Block 1 (4 warm-up + 16 formal) -> POST_BLOCK with rest timer
+        for idx in range(20):
+            if idx == 4:
+                assert session.view.state is RunnerState.FORMAL_CODES
+                assert not window._runner_timer.isActive()
+            t += 0.1
+            window.process_tracking_result(_tracking_result(t, (0.3, 0.3)))
+            QTest.keyPress(window, Qt.Key.Key_Space)
+            t += 0.05
+            window.process_tracking_result(_tracking_result(t, (0.3, 0.3)))
+            t += 0.1
+            window.process_tracking_result(_tracking_result(t, (0.6, 0.6)))
+            QTest.keyRelease(window, Qt.Key.Key_Space)
+            t += 0.1
+            window.process_tracking_result(_tracking_result(t, (0.6, 0.6)))
+            QTest.keyPress(window, Qt.Key.Key_Return)
+            t += 0.1
+            window.process_tracking_result(_tracking_result(t, (0.6, 0.6)))
+
+        assert session.view.state is RunnerState.POST_BLOCK
+        assert window._runner_timer.isActive()
+
+        # Submit Borg + NASA-TLX partway through rest -> enters REST_NEXT_BLOCK with active timer
+        t += 10.0
+        window._tick_runner()
+        assert window._runner_timer.isActive()
+        runner.post_borg_form.set_value(3.0)
+        runner.post_borg_form.submit_button.click()
+        for key in runner.nasa_tlx_form.sliders:
+            runner.nasa_tlx_form.set_value(key, 30.0)
+        runner.nasa_tlx_form.submit_button.click()
+        assert session.view.state is RunnerState.REST_NEXT_BLOCK
+        assert window._runner_timer.isActive()
+
+        # Switching away from Experiment Mode stops timer; returning restarts it during rest
+        window.demo_mode_button.click()
+        assert not window._runner_timer.isActive()
+        window.experiment_mode_button.click()
+        assert window._runner_timer.isActive()
+
+        # Rest expires -> transitions to PRE_BLOCK and stops timer automatically
+        t += 110.0
+        window._tick_runner()
+        assert session.view.state is RunnerState.PRE_BLOCK
+        assert session.view.rest_remaining_s == 0.0
+        assert not window._runner_timer.isActive()
+
+        # Default M2-only session keeps _runner_timer inactive throughout (no inter-block rest)
+        m2_session = window.configure_experiment(
+            tmp_path / "m2_telemetry.csv",
+            recognizer=recognizer,
+            clock=lambda: t,
+        )
+        assert m2_session.mechanisms == ("M2",)
+        assert not window._runner_timer.isActive()
+        runner.participant_input.setText("P01")
+        runner.start_button.click()
+        assert not window._runner_timer.isActive()
+    finally:
+        window.close()
+        qt_app.processEvents()
+
+
+def test_experiment_m2_rewrite_hud_and_continuous_debouncer_flow(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    from airwriting.core.trajectory import CharacterSample
+    from airwriting.interaction.hand_pose import HandPose
+    from airwriting.recognition.base import Prediction
+    from airwriting.ui.main_window import AppMode
+
+    class QueuedRecognizer:
+        def __init__(self) -> None:
+            self.window: MainWindow | None = None
+            self.labels: list[str] = []
+
+        def predict_top_k(self, sample: CharacterSample, k: int = 3) -> list[Prediction]:
+            del sample, k
+            assert self.window is not None
+            session = self.window.experiment_session()
+            assert session is not None
+            label = self.labels.pop(0) if self.labels else session.view.target_char
+            return [Prediction(label, 92.0)]
+
+    config = load_config()
+    recognizer = QueuedRecognizer()
+    window = MainWindow(config, auto_start=False)
+    recognizer.window = window
+
+    t = 0.0
+    session = window.configure_experiment(
+        tmp_path / "telemetry.csv",
+        recognizer=recognizer,
+        clock=lambda: t,
+    )
+    window.show()
+    runner = window.experiment_runner_widget
+    try:
+        window.experiment_mode_button.click()
+        assert window.app_mode is AppMode.EXPERIMENT_RUNNER
+        runner.participant_input.setText("P01")
+        runner.start_button.click()
+        runner.pre_borg_form.set_value(1.0)
+        runner.pre_borg_form.submit_button.click()
+        runner.begin_block_button.click()
+
+        first_target = session.view.target_char
+        wrong_label = next(c for c in config.characters.all_labels if c != first_target)
+        recognizer.labels = [wrong_label]
+
+        def _pose_res(ts: float, pt: tuple[float, float], kind: str) -> TrackingResult:
+            if kind == "pinch":
+                hand = _pose_hand(Handedness.RIGHT, pinch=True)
+            elif kind == "open_palm":
+                hand = _pose_hand(
+                    Handedness.RIGHT,
+                    thumb=True,
+                    index=True,
+                    middle=True,
+                    ring=True,
+                    pinky=True,
+                )
+            else:
+                hand = _pose_hand(Handedness.RIGHT, index=True)
+            return TrackingResult(
+                state=TrackingState.HOVER,
+                handedness=Handedness.RIGHT,
+                raw_frame_point=pt,
+                frame_point=pt,
+                roi_point=pt,
+                landmarks=hand.landmarks,
+                timestamp=ts,
+            )
+
+        def _commit_m2() -> None:
+            nonlocal t
+            t += 0.10
+            window.process_tracking_result(_pose_res(t, (0.30, 0.35), "pinch"))
+            t += config.m2_gesture.debounce_s + 0.05
+            window.process_tracking_result(_pose_res(t, (0.30, 0.35), "pinch"))
+            t += 0.15
+            window.process_tracking_result(_pose_res(t, (0.60, 0.60), "pinch"))
+            t += 0.05
+            window.process_tracking_result(_pose_res(t, (0.60, 0.60), "released"))
+            t += config.m2_gesture.debounce_s + 0.05
+            window.process_tracking_result(_pose_res(t, (0.60, 0.60), "released"))
+            t += 0.05
+            window.process_tracking_result(_pose_res(t, (0.60, 0.60), "open_palm"))
+            t += config.m2_gesture.debounce_s + 0.05
+            window.process_tracking_result(_pose_res(t, (0.60, 0.60), "open_palm"))
+            t += config.m2_gesture.commit_hold_s + 0.05
+            window.process_tracking_result(_pose_res(t, (0.60, 0.60), "open_palm"))
+
+        # 1. Wrong prediction enters awaiting_rewrite and shows clear red HUD mentioning R
+        _commit_m2()
+        assert session.awaiting_rewrite is True
+        err_hud = window.camera_view.experiment_hud
+        assert err_hud is not None
+        assert err_hud.status_kind == "error"
+        assert "R" in err_hud.status_text
+
+        # Pressing R unlocks ink and immediately refreshes camera HUD back to neutral
+        QTest.keyPress(window, Qt.Key.Key_R)
+        assert session.awaiting_rewrite is False
+        rewritten_hud = window.camera_view.experiment_hud
+        assert rewritten_hud is not None
+        assert rewritten_hud.status_kind == "neutral"
+        assert rewritten_hud.attempt_text == "Lần thử 2/3"
+
+        # 2. Correct M2 commit preserves mechanism debouncer & snapshot (no unnecessary reset)
+        _commit_m2()
+        assert session.awaiting_rewrite is False
+        assert session.view.target_char != first_target
+        assert window.interaction_snapshot is not None
+        assert window.interaction_snapshot.state is InteractionState.COMMITTED
+        assert window.interaction_mechanism is not None
+        assert window.interaction_mechanism._debouncer.stable_pose is HandPose.OPEN_PALM
     finally:
         window.close()
         qt_app.processEvents()

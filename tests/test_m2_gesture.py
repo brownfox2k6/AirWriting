@@ -400,3 +400,94 @@ def test_m2_exiting_roi_after_release_commits_immediately(
     assert committed.state is InteractionState.COMMITTED
     assert committed.committed_sample is not None
     assert committed.committed_sample.num_strokes == 1
+
+
+def test_m2_releases_within_fast_debounce_and_filters_single_frame_glitch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pose_classifier(monkeypatch)
+    config = load_config(overrides={"m2_gesture": {"debounce_s": 0.18, "commit_hold_s": 0.45}})
+    mechanism = M2GestureMechanism(config)
+
+    # Enter INKING after full 0.18s pinch hold
+    _update(mechanism, 0.2, 0.2, 0.00, 1.0)
+    assert _update(mechanism, 0.2, 0.2, 0.18, 1.0).state is InteractionState.INKING
+    _update(mechanism, 0.4, 0.4, 0.25, 1.0)
+
+    # 1-frame RELEASED glitch (0.02s < 0.05s) must stay INKING
+    assert _update(mechanism, 0.42, 0.42, 0.30, 2.0).state is InteractionState.INKING
+    assert _update(mechanism, 0.45, 0.45, 0.32, 1.0).state is InteractionState.INKING
+
+    # Sustained release (RELEASED -> OPEN_PALM over 0.05s) lifts pen & trims release tail
+    assert _update(mechanism, 0.70, 0.70, 0.40, 2.0).state is InteractionState.INKING
+    lifted = _update(mechanism, 0.80, 0.80, 0.45, 5.0)
+    assert lifted.state is InteractionState.COMMIT_HOLD
+    assert len(lifted.completed_strokes) == 1
+    assert lifted.completed_strokes[0].points[-1].x == pytest.approx(0.45)
+
+
+def test_m2_defers_auto_commit_while_pinch_for_next_stroke_is_debouncing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pose_classifier(monkeypatch)
+    config = load_config(overrides={"m2_gesture": {"debounce_s": 0.18, "commit_timeout_s": 0.95}})
+    mechanism = M2GestureMechanism(config)
+
+    # Stroke 1
+    _update(mechanism, 0.2, 0.2, 0.00, 1.0)
+    assert _update(mechanism, 0.2, 0.2, 0.18, 1.0).state is InteractionState.INKING
+    _update(mechanism, 0.4, 0.4, 0.30, 1.0)
+
+    # Fast release after 0.05s enters WAITING_NEXT_STROKE at t=0.45
+    assert _update(mechanism, 0.4, 0.4, 0.40, 2.0).state is InteractionState.INKING
+    lifted = _update(mechanism, 0.4, 0.4, 0.45, 2.0)
+    assert lifted.state is InteractionState.WAITING_NEXT_STROKE
+    assert lifted.progress == pytest.approx(0.0)
+
+    # Start PINCH at +0.85s (< 0.95s) and cross +0.97s (> 0.95s) while still inside 0.18s debounce
+    charging = _update(mechanism, 0.6, 0.2, 1.30, 1.0)
+    assert charging.state is InteractionState.WAITING_NEXT_STROKE
+    assert charging.committed_sample is None
+
+    deferred = _update(mechanism, 0.6, 0.2, 1.42, 1.0)
+    assert deferred.state is InteractionState.WAITING_NEXT_STROKE
+    assert deferred.committed_sample is None
+    assert deferred.progress < 1.0
+
+    # Completing 0.18s pinch debounce (t=1.30 -> 1.48) starts stroke 2 cleanly instead of committing
+    stroke2 = _update(mechanism, 0.6, 0.3, 1.48, 1.0)
+    assert stroke2.state is InteractionState.INKING
+    assert stroke2.committed_sample is None
+    _update(mechanism, 0.6, 0.6, 1.60, 1.0)
+
+    # Lift pen and wait full 0.95s -> commits 2-stroke sample
+    assert _update(mechanism, 0.6, 0.6, 1.65, 2.0).state is InteractionState.INKING
+    wait2 = _update(mechanism, 0.6, 0.6, 1.70, 2.0)
+    assert wait2.state is InteractionState.WAITING_NEXT_STROKE
+    committed = _update(mechanism, 0.6, 0.6, 2.65, 2.0)
+    assert committed.state is InteractionState.COMMITTED
+    assert committed.committed_sample is not None
+    assert committed.committed_sample.num_strokes == 2
+
+
+def test_m2_abandoned_pinch_past_timeout_commits_on_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pose_classifier(monkeypatch)
+    config = load_config(overrides={"m2_gesture": {"debounce_s": 0.18, "commit_timeout_s": 0.95}})
+    mechanism = M2GestureMechanism(config)
+
+    _update(mechanism, 0.2, 0.2, 0.00, 1.0)
+    assert _update(mechanism, 0.2, 0.2, 0.18, 1.0).state is InteractionState.INKING
+    _update(mechanism, 0.4, 0.4, 0.30, 1.0)
+    _update(mechanism, 0.4, 0.4, 0.40, 2.0)
+    assert _update(mechanism, 0.4, 0.4, 0.45, 2.0).state is InteractionState.WAITING_NEXT_STROKE
+
+    # Begin pinching before timeout, cross 0.95s while still debouncing, then release again
+    assert _update(mechanism, 0.6, 0.2, 1.30, 1.0).state is InteractionState.WAITING_NEXT_STROKE
+    assert _update(mechanism, 0.6, 0.2, 1.42, 1.0).state is InteractionState.WAITING_NEXT_STROKE
+
+    committed = _update(mechanism, 0.6, 0.2, 1.45, 2.0)
+    assert committed.state is InteractionState.COMMITTED
+    assert committed.committed_sample is not None
+    assert committed.committed_sample.num_strokes == 1

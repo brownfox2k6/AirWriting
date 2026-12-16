@@ -421,3 +421,28 @@ def test_schedule_dataclasses_are_frozen_and_validate_invariants() -> None:
                 block_m3,
             ),
         )
+
+
+def test_single_mechanism_schedule_m2_only_and_validation() -> None:
+    """Single-mechanism schedule ('M2',) builds 1 block (4 warm-up + 16 formal chars)."""
+    config = load_config()
+    sched = generate_participant_schedule("P01", config=config, mechanisms=("M2",))
+    assert sched.order_group == 1
+    assert sched.mechanism_order == ("M2",)
+    assert len(sched.blocks) == 1
+    block = sched.blocks[0]
+    assert block.mechanism == "M2"
+    assert block.block_index == 1
+    assert len(block.warmup_chars) == 4
+    assert len(block.codes) == 4
+    formal_chars = [ch for code in block.codes for ch in code.chars]
+    assert len(formal_chars) == 16
+    assert set(formal_chars) == set(config.experiment.evaluation_characters)
+
+    for bad_mechs in ((), ("M2", "M2"), ("M4",), "M2"):
+        with pytest.raises(ValueError):
+            generate_participant_schedule(
+                "P01",
+                config=config,
+                mechanisms=cast(Any, bad_mechs),
+            )

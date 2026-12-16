@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -31,66 +31,76 @@ class AudioBackend(Protocol):
         """Begin playback and return without waiting for the sound to finish."""
 
 
-class _Playback:
-    """Keep a Qt sink and its PCM buffer alive until asynchronous playback completes."""
-
-    def __init__(self, sink: object, buffer: object) -> None:
-        self.sink = sink
-        self.buffer = buffer
-
-
 class _QtAudioBackend:
-    """Lazy Qt Multimedia backend that streams raw PCM through QAudioSink."""
+    """Lazy Qt Multimedia backend that streams raw PCM through push-mode QAudioSink."""
 
     def __init__(self) -> None:
-        self._active: set[_Playback] = set()
+        self._cached_device: Any = None
+        self._streams: dict[int, tuple[Any, Any]] = {}
 
     def play(self, event: EarconEvent, pcm_data: bytes, sample_rate: int) -> None:
-        from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+        del event
         from PyQt6.QtGui import QGuiApplication
         from PyQt6.QtMultimedia import QAudio, QAudioFormat, QAudioSink, QMediaDevices
 
         if QGuiApplication.platformName().lower() == "offscreen":
             raise RuntimeError("Audio output is unavailable on the offscreen platform")
 
-        device = QMediaDevices.defaultAudioOutput()
-        if device.isNull():
-            raise RuntimeError("No audio output device is available")
+        try:
+            device = self._cached_device
+            if device is None:
+                device = QMediaDevices.defaultAudioOutput()
+                if device.isNull():
+                    raise RuntimeError("No audio output device is available")
+                self._cached_device = device
 
-        audio_format = QAudioFormat()
-        audio_format.setSampleRate(sample_rate)
-        audio_format.setChannelCount(1)
-        audio_format.setSampleFormat(QAudioFormat.SampleFormat.Int16)
-        if not device.isFormatSupported(audio_format):
-            raise RuntimeError("The default audio device does not support the earcon format")
+            stream = self._streams.get(sample_rate)
+            if (
+                stream is None
+                or stream[0].error() is not QAudio.Error.NoError
+                or not stream[1].isOpen()
+            ):
+                if stream is not None:
+                    stream[0].stop()
+                    stream[0].deleteLater()
+                    self._streams.pop(sample_rate, None)
+                audio_format = QAudioFormat()
+                audio_format.setSampleRate(sample_rate)
+                audio_format.setChannelCount(1)
+                audio_format.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+                if not device.isFormatSupported(audio_format):
+                    raise RuntimeError(
+                        "The default audio device does not support the earcon format"
+                    )
+                sink = QAudioSink(device, audio_format)
+                sink.setBufferSize(max(32768, sample_rate))
+                io_device = sink.start()
+                if io_device is None or sink.error() is not QAudio.Error.NoError:
+                    sink.stop()
+                    sink.deleteLater()
+                    raise RuntimeError("Qt could not start earcon playback")
+                stream = (sink, io_device)
+                self._streams[sample_rate] = stream
 
-        buffer = QBuffer()
-        buffer.setData(QByteArray(pcm_data))
-        if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
-            raise RuntimeError("Could not open the in-memory earcon buffer")
+            sink, io_device = stream
+            written = io_device.write(pcm_data)
+            if written < 0 or sink.error() is not QAudio.Error.NoError:
+                raise RuntimeError("Qt could not write earcon playback")
+        except Exception:
+            self.close()
+            raise
 
-        sink = QAudioSink(device, audio_format)
-        playback = _Playback(sink, buffer)
-        self._active.add(playback)
-        sink.stateChanged.connect(
-            lambda state, current=playback: (
-                self._finish(current)
-                if state in {QAudio.State.IdleState, QAudio.State.StoppedState}
-                else None
-            )
-        )
-        sink.start(buffer)
-        if sink.error() is not QAudio.Error.NoError:
-            self._finish(playback)
-            raise RuntimeError("Qt could not start earcon playback")
-
-    def _finish(self, playback: _Playback) -> None:
-        if playback not in self._active:
-            return
-        self._active.remove(playback)
-        playback.buffer.close()  # type: ignore[attr-defined]
-        playback.buffer.deleteLater()  # type: ignore[attr-defined]
-        playback.sink.deleteLater()  # type: ignore[attr-defined]
+    def close(self) -> None:
+        """Stop and release all cached push-mode audio sinks cleanly."""
+        streams = list(self._streams.values())
+        self._streams.clear()
+        self._cached_device = None
+        for sink, _io_device in streams:
+            try:
+                sink.stop()
+                sink.deleteLater()
+            except Exception:
+                pass
 
 
 class EarconPlayer:
@@ -100,6 +110,7 @@ class EarconPlayer:
         self._backend = backend if backend is not None else _QtAudioBackend()
         self._enabled = enabled
         self._backend_failed = False
+        self._pcm_cache: dict[tuple[EarconEvent, int], bytes] = {}
 
     @property
     def enabled(self) -> bool:
@@ -154,6 +165,15 @@ class EarconPlayer:
             self._backend_failed = False
         self._enabled = enabled
 
+    def close(self) -> None:
+        """Release underlying audio backend resources if supported."""
+        close_fn = getattr(self._backend, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
+
     def notify_transition(
         self,
         prev_state: InteractionState,
@@ -165,8 +185,12 @@ class EarconPlayer:
 
         event: EarconEvent | None = None
         if next_state is InteractionState.INKING:
-            event = EarconEvent.PEN_DOWN
-        elif prev_state is InteractionState.INKING and next_state in {
+            if prev_state is not InteractionState.DWELL_END:
+                event = EarconEvent.PEN_DOWN
+        elif prev_state in {
+            InteractionState.INKING,
+            InteractionState.DWELL_END,
+        } and next_state in {
             InteractionState.WAITING_NEXT_STROKE,
             InteractionState.HOVER,
         }:
@@ -184,7 +208,12 @@ class EarconPlayer:
             return None
 
         try:
-            self._backend.play(event, self.generate_pcm(event), DEFAULT_SAMPLE_RATE)
+            cache_key = (event, DEFAULT_SAMPLE_RATE)
+            pcm_data = self._pcm_cache.get(cache_key)
+            if pcm_data is None:
+                pcm_data = self.generate_pcm(event, sample_rate=DEFAULT_SAMPLE_RATE)
+                self._pcm_cache[cache_key] = pcm_data
+            self._backend.play(event, pcm_data, DEFAULT_SAMPLE_RATE)
         except Exception:
             self._backend_failed = True
             return None

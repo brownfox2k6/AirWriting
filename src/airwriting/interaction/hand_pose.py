@@ -33,6 +33,7 @@ PINCH_ENTER_RATIO: float = 0.26
 PINCH_EXIT_RATIO: float = 0.38
 PINCH_MIN_INDEX_REACH: float = 1.05
 OPEN_PALM_MIN_PINCH_RATIO: float = 0.65
+DEFAULT_PINCH_RELEASE_DEBOUNCE_S: float = 0.05
 
 
 class HandDistanceStatus(StrEnum):
@@ -233,10 +234,15 @@ def classify_hand_pose(
     if pinch_ratio <= pinch_threshold and index_reach >= PINCH_MIN_INDEX_REACH:
         return HandPose.PINCH
 
-    if pinch_ratio > PINCH_EXIT_RATIO and index_ext is True:
+    if pinch_ratio > PINCH_EXIT_RATIO and (
+        index_ext is True or (was_pinching and index_ext is not False)
+    ):
         return HandPose.RELEASED
 
     return HandPose.UNKNOWN
+
+
+_RELEASE_POSES: tuple[HandPose, ...] = (HandPose.RELEASED, HandPose.OPEN_PALM)
 
 
 class PoseDebouncer:
@@ -247,9 +253,12 @@ class PoseDebouncer:
         debounce_s: float = 0.18,
         *,
         initial_pose: HandPose = HandPose.UNKNOWN,
+        release_debounce_s: float | None = None,
     ) -> None:
         self._debounce_s = 0.0
+        self._release_debounce_s: float | None = None
         self.set_debounce_s(debounce_s)
+        self.set_release_debounce_s(release_debounce_s)
         self._stable_pose = initial_pose
         self._candidate_pose: HandPose | None = None
         self._candidate_since: float | None = None
@@ -257,6 +266,20 @@ class PoseDebouncer:
     @property
     def debounce_s(self) -> float:
         return self._debounce_s
+
+    @property
+    def release_debounce_s(self) -> float | None:
+        return self._release_debounce_s
+
+    @property
+    def effective_release_debounce_s(self) -> float:
+        if self._release_debounce_s is None:
+            return self._debounce_s
+        return min(self._debounce_s, self._release_debounce_s)
+
+    @property
+    def candidate_since(self) -> float | None:
+        return self._candidate_since
 
     @property
     def stable_pose(self) -> HandPose:
@@ -267,6 +290,12 @@ class PoseDebouncer:
         if debounce_s < 0.0:
             raise ValueError(f"debounce_s must be >= 0.0, got {debounce_s}")
         self._debounce_s = float(debounce_s)
+
+    def set_release_debounce_s(self, release_debounce_s: float | None) -> None:
+        """Update optional fast release hold duration (`>= 0.0` seconds or `None`)."""
+        if release_debounce_s is not None and release_debounce_s < 0.0:
+            raise ValueError(f"release_debounce_s must be >= 0.0, got {release_debounce_s}")
+        self._release_debounce_s = None if release_debounce_s is None else float(release_debounce_s)
 
     def reset(self, pose: HandPose = HandPose.UNKNOWN) -> None:
         """Reset debouncer state to `pose` and clear any pending transition."""
@@ -280,6 +309,29 @@ class PoseDebouncer:
         if raw_pose is self._stable_pose:
             self._candidate_pose = None
             self._candidate_since = None
+            return self._stable_pose
+
+        if (
+            self._release_debounce_s is not None
+            and self._stable_pose is HandPose.PINCH
+            and raw_pose in _RELEASE_POSES
+        ):
+            threshold = self.effective_release_debounce_s
+            if threshold == 0.0:
+                self._stable_pose = raw_pose
+                self._candidate_pose = None
+                self._candidate_since = None
+                return self._stable_pose
+            if self._candidate_pose not in _RELEASE_POSES or self._candidate_since is None:
+                self._candidate_pose = raw_pose
+                self._candidate_since = t
+                return self._stable_pose
+            self._candidate_pose = raw_pose
+            elapsed = t - self._candidate_since
+            if elapsed + 1e-9 >= threshold:
+                self._stable_pose = raw_pose
+                self._candidate_pose = None
+                self._candidate_since = None
             return self._stable_pose
 
         if self._debounce_s == 0.0:

@@ -611,6 +611,18 @@ class CameraViewWidget(QWidget):
                 )
             elif self._feedback_banner:
                 self._draw_feedback_banner(painter, v_rect, r_rect, self._feedback_banner)
+            elif (
+                self._experiment_hud is not None
+                and self._experiment_hud.status_kind == "error"
+                and self._experiment_hud.status_text
+            ):
+                self._draw_feedback_banner(
+                    painter,
+                    v_rect,
+                    r_rect,
+                    self._experiment_hud.status_text,
+                    accent="error",
+                )
             elif self._fatigue_banner:
                 self._draw_feedback_banner(
                     painter,
@@ -1176,14 +1188,18 @@ class CameraViewWidget(QWidget):
         roi_rect: ROIRect,
         message: str,
         *,
-        accent: Literal["success", "warning"] = "success",
+        accent: Literal["success", "warning", "error"] = "success",
     ) -> None:
         font = self._feedback_banner_font()
         painter.setFont(font)
 
         banner_rect = self._compute_feedback_banner_rect(video_rect, roi_rect, message, font)
 
-        if accent == "warning":
+        if accent == "error":
+            painter.setBrush(QColor(69, 10, 10, 236))
+            painter.setPen(QPen(QColor(239, 68, 68), 1.6))
+            text_color = QColor(254, 202, 202)
+        elif accent == "warning":
             painter.setBrush(QColor(69, 26, 3, 232))
             painter.setPen(QPen(QColor(245, 158, 11), 1.5))
             text_color = QColor(253, 230, 138)
@@ -1365,7 +1381,7 @@ class CameraViewWidget(QWidget):
         painter.setPen(status_color)
         painter.drawText(
             right_rect,
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight | Qt.TextFlag.TextWordWrap,
             right_text,
         )
 
@@ -1378,16 +1394,25 @@ class CameraViewWidget(QWidget):
         for idx, stroke in enumerate(snapshot.completed_strokes):
             points = [self._roi_point_to_qpointf(pt.x, pt.y, video_rect) for pt in stroke.points]
             draw_stroke_polyline(painter, points, stroke_index=idx, is_active=False)
-        if len(snapshot.active_stroke) >= 2:
+        if snapshot.active_stroke:
             active_points = [
                 self._roi_point_to_qpointf(pt.x, pt.y, video_rect) for pt in snapshot.active_stroke
             ]
-            draw_stroke_polyline(
-                painter,
-                active_points,
-                stroke_index=len(snapshot.completed_strokes),
-                is_active=True,
-            )
+            if snapshot.state is InteractionState.INKING and snapshot.cursor_roi is not None:
+                tip = self._roi_point_to_qpointf(
+                    snapshot.cursor_roi[0],
+                    snapshot.cursor_roi[1],
+                    video_rect,
+                )
+                if tip != active_points[-1]:
+                    active_points.append(tip)
+            if len(active_points) >= 2:
+                draw_stroke_polyline(
+                    painter,
+                    active_points,
+                    stroke_index=len(snapshot.completed_strokes),
+                    is_active=True,
+                )
 
     def _draw_onboarding_overlay(
         self,

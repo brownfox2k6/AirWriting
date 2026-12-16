@@ -17,6 +17,7 @@ from airwriting.interaction.state_machine import (
 )
 
 _FLOAT_EPSILON = 1e-9
+_DWELL_END_GRACE_S = 0.08
 
 
 def _is_finite_number(value: float) -> bool:
@@ -295,6 +296,10 @@ class M1DwellMechanism:
             self._awaiting_rearm_exit = True
             self._waiting_since = timestamp_s if self._buffer.has_strokes else None
             return self._snapshot(self._idle_state(), cursor_roi=cursor, progress=0.0)
+
+        dwell_end_grace_s = min(_DWELL_END_GRACE_S, cfg.dwell_end_s * 0.25)
+        if elapsed < dwell_end_grace_s:
+            return self._snapshot(InteractionState.INKING, cursor_roi=cursor, progress=0.0)
 
         return self._snapshot(InteractionState.DWELL_END, cursor_roi=cursor, progress=progress)
 

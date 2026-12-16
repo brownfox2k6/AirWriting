@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import random
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, cast
 
 from airwriting.config import AppConfig, load_config
 
@@ -104,33 +105,48 @@ class MechanismBlockSchedule:
 
 @dataclass(frozen=True)
 class ParticipantSchedule:
-    """Complete deterministic 3-block counterbalanced schedule for one participant."""
+    """Complete deterministic counterbalanced schedule for one participant."""
 
     participant_id: str
     order_group: int
-    mechanism_order: tuple[str, str, str]
+    mechanism_order: tuple[str, ...]
     blocks: tuple[MechanismBlockSchedule, ...]
 
     def __post_init__(self) -> None:
         _parse_participant_id(self.participant_id)
-        _require_non_bool_int_range(
-            self.order_group,
-            1,
-            len(BALANCED_PERMUTATIONS),
-            "order_group",
-        )
-        expected_order = BALANCED_PERMUTATIONS[self.order_group - 1]
-        if self.mechanism_order != expected_order:
+        if not isinstance(self.mechanism_order, tuple) or not self.mechanism_order:
+            raise ValueError("mechanism_order must be a non-empty tuple of mechanism IDs")
+        for mech in self.mechanism_order:
+            if not isinstance(mech, str) or mech not in _VALID_MECHANISMS:
+                raise ValueError(
+                    f"mechanism_order entries must be in {sorted(_VALID_MECHANISMS)}, got {mech!r}"
+                )
+        if len(set(self.mechanism_order)) != len(self.mechanism_order):
             raise ValueError(
-                f"mechanism_order {self.mechanism_order!r} does not match "
-                f"order_group {self.order_group} ({expected_order!r})"
+                f"mechanism_order must not contain duplicates: {self.mechanism_order!r}"
             )
-        if not isinstance(self.blocks, tuple) or len(self.blocks) != len(expected_order):
+        if len(self.mechanism_order) == len(BALANCED_PERMUTATIONS[0]):
+            _require_non_bool_int_range(
+                self.order_group,
+                1,
+                len(BALANCED_PERMUTATIONS),
+                "order_group",
+            )
+            expected_order = BALANCED_PERMUTATIONS[self.order_group - 1]
+            if self.mechanism_order != expected_order:
+                raise ValueError(
+                    f"mechanism_order {self.mechanism_order!r} does not match "
+                    f"order_group {self.order_group} ({expected_order!r})"
+                )
+        else:
+            _require_non_bool_int_range(self.order_group, 1, 1, "order_group")
+        if not isinstance(self.blocks, tuple) or len(self.blocks) != len(self.mechanism_order):
             raise ValueError(
-                f"blocks must be a tuple of {len(expected_order)} MechanismBlockSchedule items"
+                f"blocks must be a tuple of {len(self.mechanism_order)} "
+                "MechanismBlockSchedule items"
             )
         for expected_idx, (block, expected_mech) in enumerate(
-            zip(self.blocks, expected_order, strict=True),
+            zip(self.blocks, self.mechanism_order, strict=True),
             start=1,
         ):
             if not isinstance(block, MechanismBlockSchedule):
@@ -139,7 +155,7 @@ class ParticipantSchedule:
                 )
             if block.block_index != expected_idx:
                 raise ValueError(
-                    f"blocks must have sequential block_index 1..3; "
+                    f"blocks must have sequential block_index 1..{len(self.mechanism_order)}; "
                     f"expected {expected_idx}, got {block.block_index}"
                 )
             if block.mechanism != expected_mech:
@@ -231,22 +247,50 @@ def _build_mechanism_block(
 def generate_participant_schedule(
     participant_id: str,
     config: AppConfig | None = None,
+    *,
+    mechanisms: Sequence[str] | None = None,
 ) -> ParticipantSchedule:
-    """Generate a deterministic, counterbalanced 3-block schedule for ``participant_id``.
+    """Generate a deterministic schedule for ``participant_id``.
 
-    Maps ``P01..P12`` evenly across all 6 permutations of ``("M1", "M2", "M3")``
-    (2 participants per permutation), supports pilot ``P00`` (order group 1) and
-    extended cohorts ``P13+``, and partitions ``config.experiment.evaluation_characters``
-    into balanced 4-character codes (2 single-stroke + 2 multi-stroke each) plus a
-    separate 4-character warm-up set per mechanism block.
+    By default (``mechanisms=None``), maps ``P01..P12`` evenly across all 6 permutations of
+    ``("M1", "M2", "M3")`` (2 participants per permutation), supports pilot ``P00`` (order
+    group 1) and extended cohorts ``P13+``, and partitions
+    ``config.experiment.evaluation_characters`` into balanced 4-character codes (2 single-stroke
+    + 2 multi-stroke each) plus a separate 4-character warm-up set per mechanism block.
+    When ``mechanisms`` is provided (e.g., ``("M2",)``), generates blocks only for those
+    distinct mechanisms in the given order.
     """
     participant_num = _parse_participant_id(participant_id)
     app_config = load_config() if config is None else config
     single_chars, multi_chars = _partition_evaluation_characters(app_config)
 
-    perm_index = 0 if participant_num == 0 else (participant_num - 1) % len(BALANCED_PERMUTATIONS)
-    order_group = perm_index + 1
-    mechanism_order = BALANCED_PERMUTATIONS[perm_index]
+    if mechanisms is None:
+        perm_index = (
+            0 if participant_num == 0 else (participant_num - 1) % len(BALANCED_PERMUTATIONS)
+        )
+        order_group = perm_index + 1
+        mechanism_order: tuple[str, ...] = BALANCED_PERMUTATIONS[perm_index]
+    else:
+        if (
+            isinstance(mechanisms, (str, bytes))
+            or not isinstance(mechanisms, Sequence)
+            or not mechanisms
+        ):
+            raise ValueError("mechanisms must be a non-empty sequence of mechanism IDs")
+        for mech in mechanisms:
+            if not isinstance(mech, str) or mech not in _VALID_MECHANISMS:
+                raise ValueError(
+                    f"mechanisms entries must be in {sorted(_VALID_MECHANISMS)}, got {mech!r}"
+                )
+        if len(set(mechanisms)) != len(mechanisms):
+            raise ValueError(f"mechanisms must not contain duplicates: {tuple(mechanisms)!r}")
+        mechanism_order = tuple(mechanisms)
+        if len(mechanism_order) == len(BALANCED_PERMUTATIONS[0]):
+            order_group = (
+                BALANCED_PERMUTATIONS.index(cast(tuple[str, str, str], mechanism_order)) + 1
+            )
+        else:
+            order_group = 1
 
     blocks: list[MechanismBlockSchedule] = []
     seen_code_sequences: set[tuple[tuple[str, ...], ...]] = set()

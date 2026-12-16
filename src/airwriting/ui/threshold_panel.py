@@ -89,10 +89,10 @@ _MECHANISM_GUIDES: dict[DemoMechanismId, MechanismGuide] = {
         pen_down="Chụm đầu ngón cái và ngón trỏ để hạ bút viết.",
         pen_up="Mở nhẹ ngón cái và ngón trỏ để nhấc bút, di chuyển an toàn.",
         commit=(
-            "Ngưng ~0.30s sau khi nhấc bút, hạ tay khỏi khung ROI "
+            "Ngưng ~0.95s sau khi nhấc bút, hạ tay khỏi khung ROI "
             "(hoặc xòe 5 ngón ~0.45s để chốt nhanh)."
         ),
-        single_line_hint="Chụm viết • Mở nhấc bút • Ngưng ~0.30s hoặc hạ tay để chốt",
+        single_line_hint="Chụm viết • Mở nhấc bút • Ngưng ~0.95s hoặc hạ tay để chốt",
     ),
     DemoMechanismId.M3: MechanismGuide(
         mechanism_id=DemoMechanismId.M3,

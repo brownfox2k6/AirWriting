@@ -7,7 +7,12 @@ import math
 from airwriting.config import AppConfig
 from airwriting.core.tracking import TrackingResult, TrackingState
 from airwriting.core.trajectory import CharacterSample, TrajectoryPoint
-from airwriting.interaction.hand_pose import HandPose, PoseDebouncer, classify_hand_pose
+from airwriting.interaction.hand_pose import (
+    DEFAULT_PINCH_RELEASE_DEBOUNCE_S,
+    HandPose,
+    PoseDebouncer,
+    classify_hand_pose,
+)
 from airwriting.interaction.state_machine import (
     InteractionSnapshot,
     InteractionState,
@@ -32,7 +37,10 @@ class M2GestureMechanism:
         if not _is_finite_number(unknown_grace_s) or unknown_grace_s < 0.0:
             raise ValueError(f"unknown_grace_s must be finite and >= 0.0, got {unknown_grace_s}")
         self._config = config
-        self._debouncer = PoseDebouncer(debounce_s=config.m2_gesture.debounce_s)
+        self._debouncer = PoseDebouncer(
+            debounce_s=config.m2_gesture.debounce_s,
+            release_debounce_s=DEFAULT_PINCH_RELEASE_DEBOUNCE_S,
+        )
         self._buffer = StrokeCanvasBuffer()
         self._recent_points: list[TrajectoryPoint] = []
         self._inking = False
@@ -157,6 +165,8 @@ class M2GestureMechanism:
         self,
         cursor: tuple[float, float],
         timestamp_s: float,
+        *,
+        defer_commit: bool = False,
     ) -> InteractionSnapshot:
         if not self._buffer.has_strokes:
             self._waiting_since = None
@@ -165,12 +175,14 @@ class M2GestureMechanism:
             self._waiting_since = timestamp_s
         elapsed_s = max(0.0, timestamp_s - self._waiting_since)
         timeout_s = self._config.m2_gesture.commit_timeout_s
-        if elapsed_s + 1e-9 >= timeout_s:
+        if not defer_commit and elapsed_s + 1e-9 >= timeout_s:
             return self._commit(cursor)
+        max_progress = 0.99 if defer_commit else 1.0
+        progress = min(max_progress, elapsed_s / timeout_s)
         return self._snapshot(
             InteractionState.WAITING_NEXT_STROKE,
             cursor,
-            progress=min(1.0, elapsed_s / timeout_s),
+            progress=progress,
         )
 
     def update(
@@ -208,6 +220,7 @@ class M2GestureMechanism:
             aspect_ratio=self._aspect_ratio,
             was_pinching=self._inking,
         )
+        release_started_at = self._debouncer.candidate_since
         stable_pose = self._debouncer.update(raw_pose, float(timestamp_s))
 
         if suppress_ink:
@@ -228,19 +241,29 @@ class M2GestureMechanism:
         if stable_pose is HandPose.RELEASED:
             self._unknown_since = None
             if self._inking:
-                self._finish_active_stroke(
-                    trim_after_s=float(timestamp_s) - self._debouncer.debounce_s
+                trim_after_s = (
+                    release_started_at
+                    if release_started_at is not None
+                    else float(timestamp_s) - self._debouncer.effective_release_debounce_s
                 )
+                self._finish_active_stroke(trim_after_s=trim_after_s)
             self._commit_started_at = None
-            return self._waiting_snapshot_or_commit(cursor, float(timestamp_s))
+            return self._waiting_snapshot_or_commit(
+                cursor,
+                float(timestamp_s),
+                defer_commit=raw_pose is HandPose.PINCH,
+            )
 
         if stable_pose is HandPose.OPEN_PALM:
             self._unknown_since = None
             self._waiting_since = None
             if self._inking:
-                self._finish_active_stroke(
-                    trim_after_s=float(timestamp_s) - self._debouncer.debounce_s
+                trim_after_s = (
+                    release_started_at
+                    if release_started_at is not None
+                    else float(timestamp_s) - self._debouncer.effective_release_debounce_s
                 )
+                self._finish_active_stroke(trim_after_s=trim_after_s)
             if not self._buffer.has_strokes:
                 self._commit_started_at = None
                 return self._snapshot(InteractionState.HOVER, cursor)
@@ -248,6 +271,9 @@ class M2GestureMechanism:
                 self._commit_started_at = float(timestamp_s)
             elapsed_s = max(0.0, float(timestamp_s) - self._commit_started_at)
             hold_s = self._config.m2_gesture.commit_hold_s
+            if raw_pose is HandPose.PINCH:
+                progress = min(0.99, elapsed_s / hold_s)
+                return self._snapshot(InteractionState.COMMIT_HOLD, cursor, progress=progress)
             progress = min(1.0, elapsed_s / hold_s)
             if elapsed_s + 1e-9 >= hold_s:
                 return self._commit(cursor)
@@ -266,7 +292,11 @@ class M2GestureMechanism:
             )
             self._unknown_since = None
         self._commit_started_at = None
-        return self._waiting_snapshot_or_commit(cursor, float(timestamp_s))
+        return self._waiting_snapshot_or_commit(
+            cursor,
+            float(timestamp_s),
+            defer_commit=raw_pose is HandPose.PINCH,
+        )
 
     def undo_last_stroke(self) -> bool:
         """Cancel the active stroke or remove the newest completed stroke."""

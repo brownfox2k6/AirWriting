@@ -37,6 +37,7 @@ from airwriting.recognition.dollar_p import DollarPRecognizer, preprocess_sample
 from airwriting.recognition.renderer import build_default_36_samples
 
 DEFAULT_FACILITATOR_NOTE: Final[str] = "technical_incident"
+DEFAULT_RUNNER_MECHANISMS: Final[tuple[str, ...]] = ("M2",)
 
 
 class RunnerState(StrEnum):
@@ -127,6 +128,7 @@ class RunnerSession:
         warmup_writer: TelemetryCsvWriter | None = None,
         block_questionnaires_path: Path | str | None = None,
         session_summary_path: Path | str | None = None,
+        mechanisms: Sequence[str] | None = DEFAULT_RUNNER_MECHANISMS,
         clock: Clock = time.perf_counter,
     ) -> None:
         self._config = load_config() if config is None else config
@@ -170,6 +172,7 @@ class RunnerSession:
         self._questionnaires_enabled: bool = (
             self._block_questionnaires_path is not None and self._session_summary_path is not None
         )
+        self._mechanisms: tuple[str, ...] | None = None if mechanisms is None else tuple(mechanisms)
         self._clock = clock
         self._tracker = TrialTelemetryTracker(self._config)
         self._schedule: ParticipantSchedule | None = None
@@ -215,6 +218,10 @@ class RunnerSession:
         return self._questionnaires_enabled
 
     @property
+    def mechanisms(self) -> tuple[str, ...] | None:
+        return self._mechanisms
+
+    @property
     def official_csv_path(self) -> Path:
         return self._official_writer.path
 
@@ -246,7 +253,15 @@ class RunnerSession:
         return RunnerViewState(
             state=self._state,
             participant_id="" if self._schedule is None else self._schedule.participant_id,
-            mechanism="" if block is None else block.mechanism,
+            mechanism=(
+                block.mechanism
+                if block is not None
+                else (
+                    self._mechanisms[0]
+                    if self._mechanisms is not None and len(self._mechanisms) == 1
+                    else ""
+                )
+            ),
             target_char=target,
             phase=phase if self._state in (RunnerState.WARM_UP, RunnerState.FORMAL_CODES) else "",
             code_index=code_index,
@@ -274,7 +289,11 @@ class RunnerSession:
         if self._state is not RunnerState.SETUP:
             raise RuntimeError("Runner session has already started")
         self._now(timestamp_s)
-        self._schedule = generate_participant_schedule(participant_id, self._config)
+        self._schedule = generate_participant_schedule(
+            participant_id,
+            self._config,
+            mechanisms=self._mechanisms,
+        )
         self._block_index = 0
         self._pending_borg_pre = None
         self._pending_borg_post = None
@@ -373,7 +392,11 @@ class RunnerSession:
             self._rest_remaining_s = 0.0
             self._rest_skipped = False
             self._state = RunnerState.END_SESSION
-            self._message = "Hoàn tất 3 block — vui lòng điền bảng hỏi SUS và xếp hạng cơ chế."
+            self._message = (
+                "Hoàn tất thực nghiệm M2 — vui lòng điền bảng hỏi SUS."
+                if len(self._schedule.blocks) == 1
+                else "Hoàn tất 3 block — vui lòng điền bảng hỏi SUS và xếp hạng cơ chế."
+            )
             return self.view
 
         remaining = self._update_rest_remaining(now)
@@ -393,9 +416,9 @@ class RunnerSession:
         self,
         *,
         sus_answers: Sequence[int],
-        rank_1st: str,
-        rank_2nd: str,
-        rank_3rd: str,
+        rank_1st: str = "",
+        rank_2nd: str = "",
+        rank_3rd: str = "",
         comment: str = "",
     ) -> RunnerViewState:
         """Validate & append post-session SUS + ranking CSV via #40 and finish session."""
@@ -404,6 +427,11 @@ class RunnerSession:
         if self._state is not RunnerState.END_SESSION:
             raise RuntimeError(f"Cannot submit session summary while in {self._state.value}")
         assert self._schedule is not None and self._session_summary_path is not None
+
+        if len(self._schedule.blocks) == 1 and not rank_1st and not rank_2nd and not rank_3rd:
+            rank_1st = self._schedule.blocks[0].mechanism
+            rank_2nd = ""
+            rank_3rd = ""
 
         response = SessionSummaryResponse(
             participant_id=self._schedule.participant_id,

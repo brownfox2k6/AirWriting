@@ -505,3 +505,37 @@ def test_m1_dwell_compensates_widescreen_aspect_ratio_for_isotropic_radius() -> 
     vertical = mech.update(_hover(0.50, 0.525, 1.25), timestamp_s=1.25)
     assert vertical.state is InteractionState.DWELL_START
     assert vertical.progress > 0.0
+
+
+def test_continuous_60fps_motion_stays_inking_without_dwell_end_flicker() -> None:
+    config = load_config()
+    mech = M1DwellMechanism(config)
+    dt = 1.0 / 60.0
+
+    # Dwell to enter INKING at (0.20, 0.50)
+    mech.update(_hover(0.20, 0.50, 0.00), timestamp_s=0.00)
+    start_snap = mech.update(_hover(0.20, 0.50, 0.45), timestamp_s=0.45)
+    assert start_snap.state is InteractionState.INKING
+
+    # Move continuously at 60 FPS with sub-dwell_radius per-frame steps (0.008 < 0.03)
+    # that cumulatively cross dwell_radius within < 0.08s: must stay INKING cleanly.
+    t = 0.45
+    x = 0.20
+    for _ in range(28):
+        t += dt
+        x += 0.008
+        snap = mech.update(_hover(x, 0.50, t), timestamp_s=t)
+        assert snap.state is InteractionState.INKING
+        assert snap.progress == pytest.approx(0.0)
+
+    # Pausing at the end >= 0.08s enters DWELL_END and finishes at dwell_end_s (0.45s)
+    before_grace = mech.update(_hover(x, 0.50, t + 0.05), timestamp_s=t + 0.05)
+    assert before_grace.state is InteractionState.INKING
+
+    charging_end = mech.update(_hover(x, 0.50, t + 0.12), timestamp_s=t + 0.12)
+    assert charging_end.state is InteractionState.DWELL_END
+    assert charging_end.progress == pytest.approx(0.12 / 0.45)
+
+    finished = mech.update(_hover(x, 0.50, t + 0.45), timestamp_s=t + 0.45)
+    assert finished.state is InteractionState.WAITING_NEXT_STROKE
+    assert len(finished.completed_strokes) == 1

@@ -713,6 +713,7 @@ class SusRankingFormWidget(QWidget):
         title_label = QLabel("Bảng hỏi SUS (10 câu) & Xếp hạng ưu tiên cơ chế", header_card)
         title_label.setWordWrap(True)
         title_label.setStyleSheet("font-size: 16px; font-weight: bold; color: #F8FAFC;")
+        self._title_label = title_label
         scale_legend = QLabel(
             "Thang 1 → 5:   1 = Rất không đồng ý   ·   3 = Trung lập   ·   5 = Hoàn toàn đồng ý",
             header_card,
@@ -840,6 +841,8 @@ class SusRankingFormWidget(QWidget):
             rank_layout.addLayout(col_layout, stretch=1)
             self._rank_combos.append(combo)
         rank_card_layout.addLayout(rank_layout)
+        self._rank_card = rank_card
+        self._ranking_enabled = True
         root_layout.addWidget(rank_card)
 
         comment_card = QFrame(self)
@@ -933,8 +936,35 @@ class SusRankingFormWidget(QWidget):
         return self._comment_edit.toPlainText().strip()
 
     def is_valid(self) -> bool:
-        """Return True when all 10 SUS items and a non-duplicate M1/M2/M3 ranking are filled."""
+        """Return True when all 10 SUS items (and ranking when enabled) are filled."""
+        if not self._ranking_enabled:
+            return self.sus_answers() is not None
         return self.sus_answers() is not None and self.ranking() is not None
+
+    @property
+    def ranking_enabled(self) -> bool:
+        """Whether M1/M2/M3 preference ranking is shown and required."""
+        return self._ranking_enabled
+
+    def set_ranking_enabled(self, enabled: bool) -> None:
+        """Show or hide the M1/M2/M3 preference ranking card for multi- vs single-mechanism runs."""
+        flag = bool(enabled)
+        if flag == self._ranking_enabled:
+            return
+        self._ranking_enabled = flag
+        self._rank_card.setVisible(flag)
+        self._progress_bar.setMaximum(len(SUS_QUESTIONS_VI) + (3 if flag else 0))
+        self._title_label.setText(
+            "Bảng hỏi SUS (10 câu) & Xếp hạng ưu tiên cơ chế"
+            if flag
+            else "Bảng hỏi SUS (10 câu) — Đánh giá trải nghiệm M2 (Chụm ngón)"
+        )
+        self._comment_edit.setPlaceholderText(
+            "Ghi nhận cảm nhận, góp ý về 3 cơ chế..."
+            if flag
+            else "Ghi nhận cảm nhận, góp ý về cơ chế M2 (Chụm ngón)..."
+        )
+        self._refresh_validation()
 
     def set_sus_answer(self, item_1_based: int, score: int) -> None:
         """Programmatically select a Likert score (1–5) for question ``1..10``."""
@@ -977,14 +1007,20 @@ class SusRankingFormWidget(QWidget):
     def submit(self) -> bool:
         """Emit ``submitted(SusRankingSubmission)`` if valid and return True."""
         answers = self.sus_answers()
-        ranks = self.ranking()
-        if answers is None or ranks is None:
-            return False
+        if self._ranking_enabled:
+            ranks = self.ranking()
+            if answers is None or ranks is None:
+                return False
+            rank_1st, rank_2nd, rank_3rd = ranks
+        else:
+            if answers is None:
+                return False
+            rank_1st, rank_2nd, rank_3rd = ("M2", "", "")
         payload = SusRankingSubmission(
             sus_answers=answers,
-            rank_1st=ranks[0],
-            rank_2nd=ranks[1],
-            rank_3rd=ranks[2],
+            rank_1st=rank_1st,
+            rank_2nd=rank_2nd,
+            rank_3rd=rank_3rd,
             comment=self.comment(),
         )
         self.submitted.emit(payload)
@@ -999,6 +1035,21 @@ class SusRankingFormWidget(QWidget):
         answers = self.sus_answers()
         answered_count = sum(1 for group in self._sus_groups if group.checkedId() >= 1)
         unanswered = len(self._sus_groups) - answered_count
+        if not self._ranking_enabled:
+            self._progress_bar.setValue(answered_count)
+            if unanswered > 0:
+                self._validation_label.setText(f"Còn {unanswered} / 10 câu hỏi SUS chưa chọn.")
+                _apply_status_pill_style(self._validation_label, "warn")
+                self._submit_btn.setEnabled(False)
+                return
+            assert answers is not None
+            self._validation_label.setText(
+                "Đã nhập đủ dữ liệu hợp lệ. Bấm 'Hoàn tất bảng hỏi' để gửi."
+            )
+            _apply_status_pill_style(self._validation_label, "ok")
+            self._submit_btn.setEnabled(True)
+            return
+
         raw_ranks = [combo.currentData() for combo in self._rank_combos]
         chosen_ranks = [item for item in raw_ranks if isinstance(item, str)]
         counts: dict[str, int] = {}

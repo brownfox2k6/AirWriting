@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import csv
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from airwriting.config import load_config
 from airwriting.core.trajectory import CharacterSample, Stroke, TrajectoryPoint
-from airwriting.experiment.runner_session import RunnerSession, RunnerState
+from airwriting.experiment.runner_session import (
+    DEFAULT_RUNNER_MECHANISMS,
+    RunnerSession,
+    RunnerState,
+)
 from airwriting.experiment.telemetry import TELEMETRY_CSV_COLUMNS, TelemetryCsvWriter
 from airwriting.recognition.base import Prediction
 
@@ -56,6 +61,7 @@ def _session(
     recognizer: TargetRecognizer,
     *,
     warmup: bool = False,
+    mechanisms: Sequence[str] | None = DEFAULT_RUNNER_MECHANISMS,
 ) -> RunnerSession:
     official = TelemetryCsvWriter(tmp_path / "official.csv")
     warmup_writer = TelemetryCsvWriter(tmp_path / "warmup.csv") if warmup else None
@@ -64,6 +70,7 @@ def _session(
         recognizer=recognizer,
         official_writer=official,
         warmup_writer=warmup_writer,
+        mechanisms=mechanisms,
     )
     recognizer.session = session
     return session
@@ -200,11 +207,41 @@ def test_r_rewrite_cancels_active_stroke_and_preserves_attempt_timing(tmp_path: 
     assert rows[0]["success_stroke_time_s"] == "1.0"
 
 
-def test_full_participant_session_writes_exactly_48_official_rows_and_isolates_warmup(
+def test_default_runner_session_runs_m2_only_16_official_rows_and_4_warmup(
     tmp_path: Path,
 ) -> None:
     recognizer = TargetRecognizer()
     session = _session(tmp_path, recognizer, warmup=True)
+    assert session.mechanisms == ("M2",)
+    assert session.view.mechanism == "M2"
+    session.start("P01", timestamp_s=0.0)
+    now = 0.0
+
+    while session.view.state is not RunnerState.FINISHED:
+        if session.view.state is RunnerState.PRE_BLOCK:
+            session.begin_block(timestamp_s=now)
+        else:
+            session.on_committed_sample(_sample(), timestamp_s=now + 1.0)
+            now += 1.0
+
+    with (tmp_path / "official.csv").open(encoding="utf-8", newline="") as csv_file:
+        rows = list(csv.DictReader(csv_file))
+    assert len(rows) == 16
+    assert tuple(rows[0]) == TELEMETRY_CSV_COLUMNS
+    assert {row["mechanism"] for row in rows} == {"M2"}
+    assert len({(row["code_index"], row["char_target"]) for row in rows}) == 16
+
+    with (tmp_path / "warmup.csv").open(encoding="utf-8", newline="") as csv_file:
+        warmup_rows = list(csv.DictReader(csv_file))
+    assert len(warmup_rows) == 4
+    assert {row["mechanism"] for row in warmup_rows} == {"M2"}
+
+
+def test_full_participant_session_writes_exactly_48_official_rows_and_isolates_warmup(
+    tmp_path: Path,
+) -> None:
+    recognizer = TargetRecognizer()
+    session = _session(tmp_path, recognizer, warmup=True, mechanisms=None)
     session.start("P01", timestamp_s=0.0)
     now = 0.0
 
@@ -297,107 +334,87 @@ def test_full_p00_pilot_with_questionnaires_rest_countdown_and_skip_writes_three
 
     view = session.start("P00", timestamp_s=0.0)
     assert view.state is RunnerState.PRE_BLOCK
+    assert view.mechanism == "M2"
+    assert view.total_blocks == 1
     assert view.questionnaires_enabled is True
     assert view.borg_pre_done is False
 
     now = 0.0
-    for block_idx in range(1, 4):
-        assert session.view.state is RunnerState.PRE_BLOCK
-        assert session.view.block_index == block_idx
+    assert session.view.state is RunnerState.PRE_BLOCK
+    assert session.view.block_index == 1
 
-        # Pre-block Borg CR10 is mandatory before starting the block.
-        pre_view = session.submit_pre_block_borg(float(block_idx))
-        assert pre_view.borg_pre_done is True
+    # Pre-block Borg CR10 is mandatory before starting the block.
+    pre_view = session.submit_pre_block_borg(1.0)
+    assert pre_view.borg_pre_done is True
 
-        session.begin_block(timestamp_s=now)
-        assert session.view.state is RunnerState.WARM_UP
+    session.begin_block(timestamp_s=now)
+    assert session.view.state is RunnerState.WARM_UP
 
-        # 4 warm-up chars
-        for _ in range(4):
-            now += 1.0
-            session.on_committed_sample(_sample(), timestamp_s=now)
-        assert session.view.state is RunnerState.FORMAL_CODES
+    # 4 warm-up chars
+    for _ in range(4):
+        now += 1.0
+        session.on_committed_sample(_sample(), timestamp_s=now)
+    assert session.view.state is RunnerState.FORMAL_CODES
 
-        # 16 formal chars; trigger F1/F2/F3 on the very first formal trial of block 1.
-        for char_idx in range(16):
-            if block_idx == 1 and char_idx == 0:
-                assert session.record_observer_flag("false_start") is True
-                assert session.record_observer_flag("false_end") is True
-                assert session.record_facilitator_note("pilot check") is True
-            now += 1.0
-            session.on_committed_sample(_sample(), timestamp_s=now)
+    # 16 formal chars; trigger F1/F2/F3 on the very first formal trial.
+    for char_idx in range(16):
+        if char_idx == 0:
+            assert session.record_observer_flag("false_start") is True
+            assert session.record_observer_flag("false_end") is True
+            assert session.record_facilitator_note("pilot check") is True
+        now += 1.0
+        session.on_committed_sample(_sample(), timestamp_s=now)
 
-        # Must enter POST_BLOCK for Borg Post + NASA-TLX.
-        assert session.view.state is RunnerState.POST_BLOCK
-        assert session.view.block_index == block_idx
-        if block_idx < 3:
-            assert session.view.rest_remaining_s == 120.0
-        else:
-            assert session.view.rest_remaining_s == 0.0
+    # Must enter POST_BLOCK for Borg Post + NASA-TLX (no inter-block rest in 1-block M2).
+    assert session.view.state is RunnerState.POST_BLOCK
+    assert session.view.block_index == 1
+    assert session.view.rest_remaining_s == 0.0
 
-        post_borg_view = session.submit_post_block_borg(float(block_idx + 2))
-        assert post_borg_view.borg_post_done is True
+    post_borg_view = session.submit_post_block_borg(3.0)
+    assert post_borg_view.borg_post_done is True
 
-        after_tlx = session.submit_post_block_nasa_tlx(
-            {
-                "mental": 30.0,
-                "physical": 40.0,
-                "temporal": 20.0,
-                "performance": 25.0,
-                "effort": 35.0,
-                "frustration": 15.0,
-            },
-            timestamp_s=now + 10.0,
-        )
-        now += 10.0
+    after_tlx = session.submit_post_block_nasa_tlx(
+        {
+            "mental": 30.0,
+            "physical": 40.0,
+            "temporal": 20.0,
+            "performance": 25.0,
+            "effort": 35.0,
+            "frustration": 15.0,
+        },
+        timestamp_s=now + 10.0,
+    )
+    assert after_tlx.state is RunnerState.END_SESSION
 
-        if block_idx == 1:
-            # 10s elapsed of 120s -> 110s remaining in REST_NEXT_BLOCK; test countdown tick.
-            assert after_tlx.state is RunnerState.REST_NEXT_BLOCK
-            assert abs(after_tlx.rest_remaining_s - 110.0) < 1e-6
-            now += 110.0
-            after_rest = session.tick(timestamp_s=now)
-            assert after_rest.state is RunnerState.PRE_BLOCK
-        elif block_idx == 2:
-            # Test facilitator skip_rest() advancing immediately to Block 3 PRE_BLOCK.
-            assert after_tlx.state is RunnerState.REST_NEXT_BLOCK
-            skipped = session.skip_rest()
-            assert skipped.state is RunnerState.PRE_BLOCK
-            assert skipped.rest_remaining_s == 0.0
-        else:
-            # Block 3 advances directly to END_SESSION for SUS + preference ranking.
-            assert after_tlx.state is RunnerState.END_SESSION
-
-    # Submit post-session SUS + preference ranking.
+    # Submit post-session SUS (ranking defaults cleanly for single-mechanism M2 session).
     finished = session.submit_session_summary(
         sus_answers=(4, 2, 5, 1, 4, 2, 5, 1, 4, 2),
-        rank_1st="M2",
-        rank_2nd="M3",
-        rank_3rd="M1",
-        comment="Pilot P00 smooth run",
+        comment="Pilot P00 smooth M2 run",
     )
     assert finished.state is RunnerState.FINISHED
 
     # Verify all 3 clean CSV files.
     with official_path.open(encoding="utf-8", newline="") as csv_file:
         telemetry_rows = list(csv.DictReader(csv_file))
-    assert len(telemetry_rows) == 48
+    assert len(telemetry_rows) == 16
     assert tuple(telemetry_rows[0]) == TELEMETRY_CSV_COLUMNS
+    assert {row["mechanism"] for row in telemetry_rows} == {"M2"}
     assert telemetry_rows[0]["obs_false_start"] == "1"
     assert telemetry_rows[0]["obs_false_end"] == "1"
     assert telemetry_rows[0]["notes"] == "pilot check"
 
     block_rows = read_block_questionnaires(block_q_path)
-    assert len(block_rows) == 3
-    assert session.schedule is not None
-    assert [row.mechanism for row in block_rows] == list(session.schedule.mechanism_order)
-    assert [row.delta_borg for row in block_rows] == [2.0, 2.0, 2.0]
+    assert len(block_rows) == 1
+    assert block_rows[0].mechanism == "M2"
+    assert block_rows[0].delta_borg == 2.0
 
     summary_rows = read_session_summaries(session_s_path)
     assert len(summary_rows) == 1
     assert summary_rows[0].participant_id == "P00"
     assert summary_rows[0].rank_1st == "M2"
-    assert summary_rows[0].comment == "Pilot P00 smooth run"
+    assert summary_rows[0].rank_2nd == ""
+    assert summary_rows[0].rank_3rd == ""
+    assert summary_rows[0].comment == "Pilot P00 smooth M2 run"
 
 
 def test_runner_session_questionnaire_validation_atomicity_and_rest_edges(
@@ -445,6 +462,7 @@ def test_runner_session_questionnaire_validation_atomicity_and_rest_edges(
         official_writer=TelemetryCsvWriter(official_path),
         block_questionnaires_path=block_q_path,
         session_summary_path=session_s_path,
+        mechanisms=None,
     )
     recognizer.session = session
     session.start("P00", timestamp_s=0.0)

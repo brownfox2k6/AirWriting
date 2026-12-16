@@ -173,6 +173,8 @@ class _AdaptiveStack(QWidget):
         return index
 
     def setCurrentWidget(self, widget: QWidget) -> None:
+        if self._stack_layout.currentWidget() is widget:
+            return
         self._stack_layout.setCurrentWidget(widget)
         self._invalidate_ancestors()
 
@@ -222,6 +224,8 @@ class ExperimentRunnerWidget(QWidget):
         self._session: RunnerSession | None = None
         self._last_rendered_state: RunnerState | None = None
         self._last_rendered_block_index: int = 0
+        self._last_rendered_view: RunnerViewState | None = None
+        self._last_status_kind: Literal["neutral", "ok", "error"] | None = None
         self._last_flash_text: str = ""
         self._expanded_phase: bool = False
 
@@ -232,7 +236,7 @@ class ExperimentRunnerWidget(QWidget):
         self.participant_input.setMinimumWidth(0)
         self.participant_label = QLabel("P01", self)
         self.participant_label.hide()
-        self.mechanism_label = QLabel("—", self)
+        self.mechanism_label = QLabel("M2 · Chụm ngón", self)
         self.mechanism_label.setWordWrap(True)
         self.phase_label = QLabel("Thiết lập", self)
         self.phase_label.setWordWrap(True)
@@ -527,7 +531,13 @@ class ExperimentRunnerWidget(QWidget):
             f"Lần thử {state.attempt_no}/{state.max_attempts}" if state.attempt_no else ""
         )
         raw_msg = state.message.strip()
-        status_text = "" if raw_msg in ("", "Warm-up") else _format_runner_message(state)
+        if raw_msg in ("", "Warm-up"):
+            status_text = ""
+        elif raw_msg.startswith("Incorrect: ") and "." in raw_msg:
+            predicted = raw_msg[len("Incorrect: ") :].split(".", 1)[0].strip()
+            status_text = f"Sai ('{predicted}') · Bấm R viết lại"
+        else:
+            status_text = _format_runner_message(state)
         status_kind: Literal["neutral", "ok", "error"] = "neutral"
         if raw_msg == "Correct":
             status_kind = "ok"
@@ -565,19 +575,22 @@ class ExperimentRunnerWidget(QWidget):
         kind: Literal["neutral", "ok", "error"] = "neutral",
     ) -> None:
         """Update status ``message_label`` text with high-contrast error/ready styling."""
-        self.message_label.setText(text)
-        if kind == "error":
-            self.message_label.setStyleSheet(
-                "background-color: #450A0A; color: #FECACA; border: 1px solid #EF4444; "
-                "border-radius: 6px; padding: 5px 7px; font-weight: 600;"
-            )
-        elif kind == "ok":
-            self.message_label.setStyleSheet(
-                "background-color: #064E3B; color: #A7F3D0; border: 1px solid #10D692; "
-                "border-radius: 6px; padding: 5px 7px; font-weight: 600;"
-            )
-        else:
-            self.message_label.setStyleSheet("")
+        if self.message_label.text() != text:
+            self.message_label.setText(text)
+        if kind != self._last_status_kind:
+            if kind == "error":
+                self.message_label.setStyleSheet(
+                    "background-color: #450A0A; color: #FECACA; border: 1px solid #EF4444; "
+                    "border-radius: 6px; padding: 5px 7px; font-weight: 600;"
+                )
+            elif kind == "ok":
+                self.message_label.setStyleSheet(
+                    "background-color: #064E3B; color: #A7F3D0; border: 1px solid #10D692; "
+                    "border-radius: 6px; padding: 5px 7px; font-weight: 600;"
+                )
+            else:
+                self.message_label.setStyleSheet("")
+            self._last_status_kind = kind
 
     def stop_timers(self) -> None:
         """Stop transient facilitator timers and restore idle corner bar styling."""
@@ -591,6 +604,7 @@ class ExperimentRunnerWidget(QWidget):
         self._session = session
         self._last_rendered_state = None
         self._last_rendered_block_index = 0
+        self._last_rendered_view = None
         self.pre_borg_form.reset()
         self.post_borg_form.reset()
         self.nasa_tlx_form.reset()
@@ -749,8 +763,17 @@ class ExperimentRunnerWidget(QWidget):
         self.state_changed.emit(state)
 
     def _render(self, state: RunnerViewState | None) -> None:
+        if (
+            state is not None
+            and state == self._last_rendered_view
+            and self._last_status_kind == "neutral"
+            and not self._last_flash_text
+        ):
+            return
+
         expanded = self.is_expanded_state(state)
-        if expanded != self._expanded_phase:
+        expanded_changed = expanded != self._expanded_phase
+        if expanded_changed:
             self._expanded_phase = expanded
             if expanded:
                 self._root_layout.setContentsMargins(32, 16, 32, 16)
@@ -759,6 +782,9 @@ class ExperimentRunnerWidget(QWidget):
             self.layout_mode_changed.emit(expanded)
 
         if state is None:
+            self._last_rendered_view = None
+            self.mechanism_label.setText("M2 · Chụm ngón")
+            self.sus_ranking_form.set_ranking_enabled(False)
             self.participant_input.setEnabled(True)
             self.session_setup_bar.setVisible(True)
             self.start_button.setEnabled(False)
@@ -770,6 +796,10 @@ class ExperimentRunnerWidget(QWidget):
             self._phase_stack.setCurrentWidget(self._trial_page)
             self.updateGeometry()
             return
+
+        prev_phase_widget = self._phase_stack.currentWidget()
+        prev_post_widget = self._post_form_stack.currentWidget()
+        self.sus_ranking_form.set_ranking_enabled(state.total_blocks > 1)
 
         state_changed = (
             state.state is not self._last_rendered_state
@@ -831,9 +861,9 @@ class ExperimentRunnerWidget(QWidget):
             show_rest = state.rest_remaining_s > 0.0 or state.state is RunnerState.REST_NEXT_BLOCK
             self.rest_banner.setVisible(show_rest)
             self.skip_rest_button.setVisible(show_rest)
-            self.rest_countdown_label.setText(
-                f"Nghỉ giữa block: {format_countdown_mmss(state.rest_remaining_s)}"
-            )
+            countdown_text = f"Nghỉ giữa block: {format_countdown_mmss(state.rest_remaining_s)}"
+            if self.rest_countdown_label.text() != countdown_text:
+                self.rest_countdown_label.setText(countdown_text)
             if not show_rest:
                 self.skip_confirm_bar.setVisible(False)
             if state.state is RunnerState.POST_BLOCK:
@@ -867,7 +897,14 @@ class ExperimentRunnerWidget(QWidget):
             self._phase_stack.setCurrentWidget(self._finished_page)
         else:
             self._phase_stack.setCurrentWidget(self._trial_page)
-        self.updateGeometry()
+        if (
+            state_changed
+            or expanded_changed
+            or self._phase_stack.currentWidget() is not prev_phase_widget
+            or self._post_form_stack.currentWidget() is not prev_post_widget
+        ):
+            self.updateGeometry()
+        self._last_rendered_view = state
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
         if event is None:

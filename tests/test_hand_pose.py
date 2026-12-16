@@ -301,3 +301,31 @@ def test_compute_palm_scale_and_classify_hand_distance() -> None:
         classify_hand_distance(base, too_far_max=0.25, too_close_min=0.20)
     with pytest.raises(ValueError):
         classify_hand_distance(base, too_far_max=0.0)
+
+
+def test_pinch_release_avoids_deadzone_and_uses_fast_asymmetric_debounce() -> None:
+    fist = _build_hand_landmarks()
+    deadzone_index = _build_hand_landmarks(
+        index=True,
+        index_override=((0.46, 0.50), (0.47, 0.49), (0.48, 0.478)),
+    )
+    # Slightly curved index on pinch release resolves to RELEASED (no UNKNOWN stall),
+    # while a closed fist or non-pinching deadzone still stays UNKNOWN.
+    assert classify_hand_pose(deadzone_index, was_pinching=False) is HandPose.UNKNOWN
+    assert classify_hand_pose(deadzone_index, was_pinching=True) is HandPose.RELEASED
+    assert classify_hand_pose(fist, was_pinching=True) is HandPose.UNKNOWN
+
+    debouncer = PoseDebouncer(debounce_s=0.18, release_debounce_s=0.05)
+    assert debouncer.effective_release_debounce_s == pytest.approx(0.05)
+    # Entering PINCH still requires full 0.18s debounce
+    assert debouncer.update(HandPose.PINCH, 1.00) is HandPose.UNKNOWN
+    assert debouncer.update(HandPose.PINCH, 1.10) is HandPose.UNKNOWN
+    assert debouncer.update(HandPose.PINCH, 1.18) is HandPose.PINCH
+
+    # Releasing PINCH -> RELEASED -> OPEN_PALM shares timer and promotes in 0.05s
+    assert debouncer.update(HandPose.RELEASED, 2.00) is HandPose.PINCH
+    assert debouncer.update(HandPose.RELEASED, 2.02) is HandPose.PINCH
+    assert debouncer.update(HandPose.OPEN_PALM, 2.05) is HandPose.OPEN_PALM
+
+    with pytest.raises(ValueError):
+        PoseDebouncer(debounce_s=0.18, release_debounce_s=-0.01)

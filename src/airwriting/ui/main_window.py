@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 from enum import StrEnum
@@ -40,6 +40,7 @@ from airwriting.core.collector import DEFAULT_COLLECTION_DIR
 from airwriting.core.tracking import HandDetector, HandTracker, TrackingResult, TrackingState
 from airwriting.core.trajectory import CharacterSample, Stroke
 from airwriting.experiment.runner_session import (
+    DEFAULT_RUNNER_MECHANISMS,
     Clock,
     RunnerSession,
     RunnerState,
@@ -53,6 +54,7 @@ from airwriting.interaction.fatigue import (
     PersonalConfusionTracker,
 )
 from airwriting.interaction.hand_pose import (
+    DEFAULT_PINCH_RELEASE_DEBOUNCE_S,
     HandDistanceStatus,
     HandPose,
     PoseDebouncer,
@@ -225,7 +227,10 @@ class MainWindow(QMainWindow):
         self._tracking_result: TrackingResult | None = None
         self._hand_pose = HandPose.UNKNOWN
         self._hand_distance = HandDistanceStatus.UNKNOWN
-        self._pose_debouncer = PoseDebouncer(debounce_s=config.m2_gesture.debounce_s)
+        self._pose_debouncer = PoseDebouncer(
+            debounce_s=config.m2_gesture.debounce_s,
+            release_debounce_s=DEFAULT_PINCH_RELEASE_DEBOUNCE_S,
+        )
         self._fatigue_monitor = GorillaArmMonitor()
         self._confusion_tracker = PersonalConfusionTracker()
         self._tracker: HandTracker | None = None
@@ -819,8 +824,10 @@ class MainWindow(QMainWindow):
         self._commit_hud_timer.start(1800 if low_confidence else 1100)
 
     def _clear_commit_confirmation(self) -> None:
-        self._commit_hud_timer.stop()
-        self._camera_view.set_commit_confirmation(None)
+        if self._commit_hud_timer.isActive():
+            self._commit_hud_timer.stop()
+        if self._camera_view.commit_confirmation is not None:
+            self._camera_view.set_commit_confirmation(None)
 
     def _arm_text_undo(self, previous_text: str) -> None:
         if (
@@ -836,6 +843,8 @@ class MainWindow(QMainWindow):
         self._camera_view.set_dwell_button_state(self._dwell_buttons.current_idle_state())
 
     def _expire_undo_clear_buffer(self) -> None:
+        if not self._undo_clear_buffer and not self._undo_clear_timer.isActive():
+            return
         self._undo_clear_timer.stop()
         self._undo_clear_buffer = ""
         self._undo_clear_expected_current = ""
@@ -1190,6 +1199,7 @@ class MainWindow(QMainWindow):
         enable_questionnaires: bool = True,
         recognizer: Recognizer | None = None,
         mobilenet_checkpoint: Path | str | None = None,
+        mechanisms: Sequence[str] | None = DEFAULT_RUNNER_MECHANISMS,
         clock: Clock | None = None,
     ) -> RunnerSession:
         """Create a runner session with caller-selected output paths and optional recognizer."""
@@ -1251,6 +1261,7 @@ class MainWindow(QMainWindow):
                     warmup_writer=warmup_writer,
                     block_questionnaires_path=resolved_block_q,
                     session_summary_path=resolved_session_s,
+                    mechanisms=mechanisms,
                 )
             else:
                 session = RunnerSession(
@@ -1261,6 +1272,7 @@ class MainWindow(QMainWindow):
                     warmup_writer=warmup_writer,
                     block_questionnaires_path=resolved_block_q,
                     session_summary_path=resolved_session_s,
+                    mechanisms=mechanisms,
                     clock=clock,
                 )
         except Exception:
@@ -1280,7 +1292,11 @@ class MainWindow(QMainWindow):
             self.experiment_runner_widget.participant_input.text()
         )
         try:
-            generate_participant_schedule(participant_id, self._config)
+            generate_participant_schedule(
+                participant_id,
+                self._config,
+                mechanisms=DEFAULT_RUNNER_MECHANISMS,
+            )
         except (ValueError, RuntimeError) as exc:
             self.experiment_runner_widget.set_status_message(
                 f"Không tạo được phiên: {exc}",
@@ -1331,6 +1347,7 @@ class MainWindow(QMainWindow):
         self.experiment_runner_widget.set_session(session)
         self._sync_experiment_layout()
         self._update_mechanism_controls()
+        self._sync_runner_timer()
 
     def _runner_block_active(self) -> bool:
         return self._experiment_session is not None and self._experiment_session.state not in (
@@ -1415,16 +1432,37 @@ class MainWindow(QMainWindow):
             self.set_interaction_mechanism(self._create_mechanism(mechanism_id))
             self.mechanism_changed.emit(mechanism_id)
         self._update_mechanism_controls()
+        self._sync_runner_timer()
+
+    def _sync_runner_timer(self) -> None:
+        session = self._experiment_session
+        needs_timer = (
+            self._app_mode is AppMode.EXPERIMENT_RUNNER
+            and session is not None
+            and (
+                session.state is RunnerState.REST_NEXT_BLOCK
+                or (session.state is RunnerState.POST_BLOCK and session.view.rest_remaining_s > 0.0)
+            )
+        )
+        if needs_timer:
+            if not self._runner_timer.isActive():
+                self._runner_timer.start()
+        elif self._runner_timer.isActive():
+            self._runner_timer.stop()
 
     def _tick_runner(self) -> None:
         session = self._experiment_session
         if session is None or self._app_mode is not AppMode.EXPERIMENT_RUNNER:
             return
-        previous = session.state
+        previous_view = session.view
+        previous = previous_view.state
         state = session.tick()
-        self.experiment_runner_widget.set_view_state(state)
+        if state != previous_view:
+            self.experiment_runner_widget.set_view_state(state)
         if state.state is not previous:
             self._on_runner_state_changed(state)
+        else:
+            self._sync_runner_timer()
 
     def _runner_rewrite(self) -> None:
         session = self._experiment_session
@@ -1444,6 +1482,9 @@ class MainWindow(QMainWindow):
             self._interaction_mechanism.clear()
         self._publish_interaction_snapshot(None)
         self.experiment_runner_widget.set_view_state(state)
+        self._camera_view.set_experiment_hud(
+            self.experiment_runner_widget.build_participant_hud(state)
+        )
 
     def _runner_backspace(self) -> None:
         session = self._experiment_session
@@ -1476,7 +1517,11 @@ class MainWindow(QMainWindow):
                 timestamp_s=self._tracking_timestamp(),
                 roi_aspect_ratio=self._live_roi_aspect_ratio(),
             )
-            if not state.awaiting_rewrite and self._interaction_mechanism is not None:
+            if (
+                not state.awaiting_rewrite
+                and self._interaction_mechanism is not None
+                and (snapshot.completed_strokes or snapshot.active_stroke)
+            ):
                 self._interaction_mechanism.clear()
                 self._publish_interaction_snapshot(None)
             self.experiment_runner_widget.set_view_state(state)
@@ -1484,6 +1529,7 @@ class MainWindow(QMainWindow):
                 self.experiment_runner_widget.build_participant_hud(state)
             )
             self._update_mechanism_controls()
+            self._sync_runner_timer()
 
     def _tracking_timestamp(self) -> float | None:
         return None if self._tracking_result is None else self._tracking_result.timestamp
@@ -1537,11 +1583,19 @@ class MainWindow(QMainWindow):
             ):
                 self.select_mechanism(DemoMechanismId.M2)
         else:
-            self._mechanism_selector_widget.setVisible(True)
+            self._mechanism_selector_widget.setVisible(mode is AppMode.DATA_COLLECTOR)
             self.set_facilitator_drawer_visible(True)
             self._station_title_label.setText(
                 "Thu thập mẫu" if mode is AppMode.DATA_COLLECTOR else "Thực nghiệm HCI"
             )
+            if (
+                mode is AppMode.EXPERIMENT_RUNNER
+                and not self._runner_block_active()
+                and self._active_mechanism_id is not DemoMechanismId.M2
+            ):
+                self._reset_hand_pose()
+                self.set_interaction_mechanism(self._create_mechanism(DemoMechanismId.M2))
+                self.mechanism_changed.emit(DemoMechanismId.M2)
         self._refresh_header_guide()
         self._sync_experiment_layout()
         non_runner = mode is not AppMode.EXPERIMENT_RUNNER
@@ -1556,7 +1610,6 @@ class MainWindow(QMainWindow):
             }[mode]
         )
         if mode is AppMode.EXPERIMENT_RUNNER:
-            self._runner_timer.start()
             hud = (
                 self.experiment_runner_widget.build_participant_hud(self._experiment_session.view)
                 if self._experiment_session is not None
@@ -1564,8 +1617,8 @@ class MainWindow(QMainWindow):
             )
             self._camera_view.set_experiment_hud(hud)
         else:
-            self._runner_timer.stop()
             self._camera_view.set_experiment_hud(None)
+        self._sync_runner_timer()
         self._clear_commit_confirmation()
         self._clear_feedback()
         if mode is not AppMode.DEMO:
@@ -2268,6 +2321,7 @@ class MainWindow(QMainWindow):
         self._runner_timer.stop()
         self.experiment_runner_widget.stop_timers()
         self.stop_camera()
+        self._earcon_player.close()
         if self._experiment_session is not None:
             self._experiment_session.close()
         super().closeEvent(event)

@@ -257,7 +257,8 @@ class SessionSummaryResponse:
         if len(normalized) != 10:
             raise ValueError(f"sus_answers must contain 10 items, got {len(normalized)}")
         object.__setattr__(self, "sus_answers", normalized)
-        validate_mechanism_ranking(self.rank_1st, self.rank_2nd, self.rank_3rd)
+        if not (self.rank_1st in VALID_MECHANISMS and self.rank_2nd == "" and self.rank_3rd == ""):
+            validate_mechanism_ranking(self.rank_1st, self.rank_2nd, self.rank_3rd)
         if not isinstance(self.comment, str):
             raise ValueError("comment must be a string")
 

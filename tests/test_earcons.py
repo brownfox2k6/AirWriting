@@ -129,3 +129,41 @@ def test_notify_lab_lookup_plays_multimodal_hazard_and_incompatibility_earcons()
     player.set_enabled(False)
     assert player.notify_lab_lookup("danger", has_incompatibility=True) is None
     assert len(backend.events) == 5
+
+
+def test_notify_transition_suppresses_dwell_end_to_inking_spam() -> None:
+    backend = RecordingAudioBackend()
+    player = EarconPlayer(backend=backend)
+
+    assert player.notify_transition(InteractionState.DWELL_END, InteractionState.INKING) is None
+    assert (
+        player.notify_transition(
+            InteractionState.DWELL_END,
+            InteractionState.WAITING_NEXT_STROKE,
+        )
+        is EarconEvent.PEN_UP
+    )
+    assert (
+        player.notify_transition(InteractionState.DWELL_END, InteractionState.HOVER)
+        is EarconEvent.PEN_UP
+    )
+    assert backend.events == [EarconEvent.PEN_UP, EarconEvent.PEN_UP]
+
+
+def test_earcon_player_close_invokes_backend_close_and_noop_otherwise() -> None:
+    class ClosableBackend(RecordingAudioBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.closed = 0
+
+        def close(self) -> None:
+            self.closed += 1
+
+    closable = ClosableBackend()
+    player1 = EarconPlayer(backend=closable)
+    player1.close()
+    assert closable.closed == 1
+
+    plain = RecordingAudioBackend()
+    player2 = EarconPlayer(backend=plain)
+    player2.close()

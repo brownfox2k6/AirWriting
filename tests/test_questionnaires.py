@@ -551,3 +551,51 @@ def test_questionnaire_forms_ergonomic_shortcuts_quick_picks_and_reset_ranking(
         nasa.close()
         sus.close()
         qt_app.processEvents()
+
+
+def test_single_mechanism_session_summary_round_trip_and_sus_without_ranking(
+    qt_app: QCoreApplication,
+    tmp_path: Path,
+) -> None:
+    from airwriting.experiment.questionnaires import (
+        SessionSummaryResponse,
+        append_session_summary,
+        read_session_summaries,
+    )
+    from airwriting.ui.questionnaire_forms import SusRankingFormWidget, SusRankingSubmission
+
+    summary = SessionSummaryResponse(
+        participant_id="P01",
+        sus_answers=(4, 2, 4, 2, 5, 1, 4, 2, 4, 2),
+        rank_1st="M2",
+        rank_2nd="",
+        rank_3rd="",
+        comment="M2 only",
+    )
+    csv_path = tmp_path / "session_summary.csv"
+    append_session_summary(csv_path, summary)
+    loaded = read_session_summaries(csv_path)
+    assert loaded == [summary]
+
+    widget = SusRankingFormWidget()
+    submitted: list[SusRankingSubmission] = []
+    widget.submitted.connect(submitted.append)
+    try:
+        widget.set_ranking_enabled(False)
+        assert widget.ranking_enabled is False
+        assert widget._rank_card.isHidden() is True
+        for q_idx in range(1, 11):
+            widget.set_sus_answer(q_idx, 4 if q_idx % 2 == 1 else 2)
+        assert widget.is_valid() is True
+        assert widget.submit_button.isEnabled() is True
+        widget.submit_button.click()
+        qt_app.processEvents()
+        assert len(submitted) == 1
+        assert (submitted[0].rank_1st, submitted[0].rank_2nd, submitted[0].rank_3rd) == (
+            "M2",
+            "",
+            "",
+        )
+    finally:
+        widget.close()
+        qt_app.processEvents()
