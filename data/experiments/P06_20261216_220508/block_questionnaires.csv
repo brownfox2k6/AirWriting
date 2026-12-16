@@ -1,0 +1,2 @@
+participant_id,order_group,mechanism,borg_pre,borg_post,delta_borg,nasa_mental,nasa_physical,nasa_temporal,nasa_performance,nasa_effort,nasa_frustration,nasa_tlx_total
+P06,1,M2,0.0,2.0,2.0,25.0,25.0,75.0,15.0,25.0,25.0,31.6667
