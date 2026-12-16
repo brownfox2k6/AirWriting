@@ -1,0 +1,5 @@
+participant_id,order_group,mechanism,code_index,char_target,char_type,attempt_no,task_time_s,success_stroke_time_s,predicted_top1,confidence,is_correct,task_completed,rewrite_count,auto_false_start,obs_false_start,auto_false_end,obs_false_end,num_strokes,notes
+P08,1,M2,0,C,single,1,4.199696,4.199696,C,88.1171,True,True,0,0,0,0,0,1,
+P08,1,M2,0,A,multi,1,6.246084,6.246084,A,95.9674,True,True,0,0,0,0,0,3,
+P08,1,M2,0,4,multi,1,6.351006,6.351006,4,92.5856,True,True,0,0,0,0,0,2,
+P08,1,M2,0,8,single,1,4.715958,4.715958,8,94.6422,True,True,0,0,0,0,0,1,
