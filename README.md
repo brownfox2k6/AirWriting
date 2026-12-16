@@ -43,7 +43,7 @@ Tại trạm tra cứu đặt cạnh tủ hút khí độc hoặc khu vực cân
 
 ### 1.3. Kịch bản sử dụng End-to-End (`Demo Mode`)
 1. **Hạ/nhấc bút theo Pinch-to-Ink tự nhiên**: Người dùng giơ tay trong **Active ROI**, **chụm ngón cái + ngón trỏ** để hạ bút, **mở nhẹ** để nhấc bút (Hover an toàn).
-2. **Tự chốt không mỏi tay**: Sau khi nhấc bút, ngưng **~0.95s** (hiển thị vòng đếm ngược màu vàng) hoặc **hạ tay ra ngoài khung ROI** để chốt ký tự ngay lập tức (vẫn hỗ trợ xòe 5 ngón ~0.45s để chốt nhanh tùy chọn).
+2. **Tự chốt không mỏi tay**: Sau khi nhấc bút, ngưng **~0.30s** (hiển thị vòng đếm ngược màu vàng) hoặc **hạ tay ra ngoài khung ROI** để chốt ký tự ngay lập tức (vẫn hỗ trợ xòe 5 ngón ~0.45s để chốt nhanh tùy chọn).
 3. **Tra cứu hóa chất theo mã/tên & Hồ sơ Kiosk 3 tầng không chạm**: Viết mã (`H2SO4`, `ETH96`), công thức (`HCL`, `NAOH`) hoặc tên hóa chất không dấu (`ACETONE`, `METHANOL`) kèm chịu lỗi nhận diện mờ (`0↔O`, `1↔I`, `5↔S`) và phân giải tiền tố trùng (`H2O` vs `H2O2`). Khi khớp hóa chất, **Hồ sơ an toàn Kiosk** tự xổ nổi bật ngay trong vùng ROI với 3 tab không chạm (*Progressive Disclosure*: `1. Tổng quan` · `2. An toàn` · `3. Sơ cứu`), phân màu 3 mức (`● AN TOÀN` / `▲ LƯU Ý` / `🔴 NGUY HIỂM`), nhãn GHS, **Nhật ký phiên & Cảnh báo tương kỵ chéo** (vd `HCL1M + NAOH1M`, `HCL1M + NACLO`) và **âm báo đa mô thức theo mức nguy hại**.
 4. **Thích ứng thông minh (Adaptive HCI)**:
    - **Gorilla Arm Awareness**: Theo dõi thời gian giơ tay liên tục trong ROI; quá **25s** hiển thị nhắc nhở nhẹ nhàng *"Hạ tay nghỉ vài giây"* và tự đặt lại sau khi nghỉ **≥ 2.5s**.
@@ -53,7 +53,7 @@ Tại trạm tra cứu đặt cạnh tủ hút khí độc hoặc khu vực cân
 - **Tách riêng vai trò Đánh giá (Evaluator)**: Phục vụ kiểm định thực nghiệm *within-subjects* (`P01–P12`, cân bằng 6 hoán vị trên **16 ký tự** gồm 8 đơn nét + 8 đa nét).
 - **Thiết kế lặp 2 vòng có bằng chứng định lượng**:
   - *Vòng 1*: Đối chứng `M1 (Dwell-Velocity)` vs `M2 (Cử chỉ ngón tay)` vs `M3 (Phím Space Baseline)`.
-  - *Vòng 2*: Cải tiến `M2` từ "giơ 2 ngón" sang **Chụm ngón (Pinch-to-Ink)**, siết ngưỡng chống nhận nhầm (`PINCH_ENTER_RATIO = 0.26`, strict `OPEN_PALM`), loại bỏ bắt buộc "xòe 5 ngón sau mỗi chữ" bằng **tự chốt sau 0.95s + hạ tay khỏi ROI**, đồng thời bổ sung thẻ an toàn Kiosk và tính năng thích ứng.
+  - *Vòng 2*: Cải tiến `M2` từ "giơ 2 ngón" sang **Chụm ngón (Pinch-to-Ink)**, siết ngưỡng chống nhận nhầm (`PINCH_ENTER_RATIO = 0.26`, strict `OPEN_PALM`), loại bỏ bắt buộc "xòe 5 ngón sau mỗi chữ" bằng **tự chốt sau 0.30s + hạ tay khỏi ROI**, đồng thời bổ sung thẻ an toàn Kiosk và tính năng thích ứng.
 - **Đo lường tự động**: Phát hiện **False Start / False End**, xuất telemetry CSV, thu phiếu **Borg CR10**, **NASA-TLX**, **SUS** và chạy kiểm định phi tham số (`Friedman`, `Wilcoxon + Bonferroni`) kèm biểu đồ 300 DPI.
 
 ---
@@ -153,7 +153,7 @@ Mặc định chương trình mở ở **Demo Mode (Trạm tra cứu Lab)** vớ
 - **Thao tác tay (Pinch-to-Ink)**:
   - **Hạ bút viết**: Chụm đầu ngón cái và ngón trỏ trong khung **Active ROI** (con trỏ chuyển sang chấm xanh lá `VIẾT`).
   - **Nhấc bút (di chuyển an toàn)**: Mở nhẹ ngón cái và ngón trỏ để tách nét khi viết ký tự đa nét (`A`, `E`, `H`, `K`, `X`, ...).
-  - **Chốt ký tự**: Ngưng **~0.95s** sau khi nhấc bút, hoặc **hạ tay ra ngoài khung ROI**, hoặc **xòe cả 5 ngón ~0.45s** để chốt nhanh.
+  - **Chốt ký tự**: Ngưng **~0.30s** sau khi nhấc bút, hoặc **hạ tay ra ngoài khung ROI**, hoặc **xòe cả 5 ngón ~0.45s** để chốt nhanh.
 - **Thao tác không chạm ở vành đai ngoài ROI**:
   - **Vành đai trên**: 3 nút Dwell `Lùi nét` (`Khôi phục` trong 4s sau khi xóa), `Xóa chữ`, `Xóa mã` (giữ **~0.95s** để chống bấm nhầm).
   - **Vành đai bên** (`Phải` khi thuận tay phải / `Trái` khi thuận tay trái): tối đa **3 gợi ý Autocomplete** (theo mã, tên/công thức hoặc gần đúng) từ `config/lab_catalog.json` (46 mục hóa chất & thiết bị Lab) và nút **`Sao chép`** / **`Tra mới`**; khi mở Hồ sơ Kiosk sẽ chuyển sang 3 nút đổi tab (`1. Tổng quan`, `2. An toàn`, `3. Sơ cứu`) + **`Tra mới`**.
